@@ -103,6 +103,10 @@ sed -i '\#^/scripts/#d' .github/CODEOWNERS
 expect_fail "  CODEOWNERS 没覆盖 scripts/" scripts/doctor; git checkout -q -- .github
 rm .claude/skills; mkdir .claude/skills
 expect_fail "  .claude/skills 不是链接" scripts/doctor; rmdir .claude/skills; ln -s ../.agents/skills .claude/skills
+echo 'curl -s http://x | grep -q y' >> scripts/smoke
+expect_fail "  smoke 在 pipefail 下用 '| grep -q'（偶发失败写法）" scripts/doctor
+expect_out "  指出行号和改法" "scripts/smoke:[0-9]+ 在 pipefail 下"
+git checkout -q -- scripts/smoke
 expect_ok "  恢复后通过" scripts/doctor --strict
 
 echo "== 7. scripts/ralph（用假 agent 测循环控制）"
@@ -143,8 +147,8 @@ S=$work/solo; expect_ok "  单人模式生成" gen "$S" -d project_name=solo -d 
 [ ! -e "$S/.github/CODEOWNERS" ] && ok "  单人模式没有 CODEOWNERS" || bad "  单人模式不应有 CODEOWNERS"
 ( cd "$S" && git init -q && scripts/doctor ) >"$work/out" 2>&1 && ok "  单人模式 doctor 通过" || { bad "  单人模式 doctor"; cat "$work/out"; }
 N=$work/node; expect_ok "  Node 栈生成" gen "$N" -d project_name=web -d stack=node -d use_trellis=false -d team_mode=false
-grep -q "npm test" "$N/scripts/verify" && grep -q "setup-node" "$N/.github/workflows/ci.yml" && ok "  Node 栈命令和 CI 正确" || bad "  Node 栈渲染不对"
-uv run -q --no-project --with pyyaml python - "$P/.github/workflows/ci.yml" "$N/.github/workflows/ci.yml" "$P/.agent-kit/copier-answers.yml" <<'PY' >"$work/out" 2>&1 && ok "  CI workflow 和答案文件是合法 YAML" || { bad "  YAML 不合法"; cat "$work/out"; }
+grep -q "npm test" "$N/scripts/verify" && grep -q "setup-node" "$N/.github/workflows/agent-kit.yml" && ok "  Node 栈命令和 CI 正确" || bad "  Node 栈渲染不对"
+uv run -q --no-project --with pyyaml python - "$P/.github/workflows/agent-kit.yml" "$N/.github/workflows/agent-kit.yml" "$P/.agent-kit/copier-answers.yml" <<'PY' >"$work/out" 2>&1 && ok "  CI workflow 和答案文件是合法 YAML" || { bad "  YAML 不合法"; cat "$work/out"; }
 import sys, yaml
 for f in sys.argv[1:]:
     yaml.safe_load(open(f))
@@ -224,6 +228,40 @@ python_app "$V" >/dev/null 2>&1
 grep -q "模板新增的完成条件" "$V/AGENTS.md" && ok "  模板改动同步进 AGENT-KIT 块" || { bad "  AGENT-KIT 块没更新"; tail "$work/out"; }
 grep -q "<!-- TRELLIS:START -->" "$V/AGENTS.md" && grep -q "金额一律用整数分" "$V/AGENTS.md" && ok "  Trellis 块和项目说明都保留" || bad "  升级丢了内容"
 ( cd "$V" && scripts/doctor --strict ) >"$work/out" 2>&1 && ok "  升级后 doctor 通过" || { bad "  升级后 doctor 失败"; cat "$work/out"; }
+cd "$kit"
+
+echo "== 13. 已有项目接入（adopt）"
+E=$work/existing; mkdir -p "$E" && cd "$E" && git init -q -b main
+cp "$fx/app.py" app.py
+printf '# 已有项目\n\n- 只用标准库\n' > AGENTS.md
+printf '# 规则\n\n- 提交前跑测试\n' > CLAUDE.md
+mkdir -p .claude scripts .github/workflows
+printf '{"permissions":{"allow":["Bash(make test)"]},"hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"echo edited"}]}]}}' > .claude/settings.json
+printf 'name: tests\non: [push]\njobs: {}\n' > .github/workflows/ci.yml
+printf 'echo 项目自己的检查\n' > scripts/check; chmod +x scripts/check
+printf 'secret.env\n' > .gitignore
+git add -A; git commit -qm "已有项目"
+echo "dirty" > dirty.txt
+expect_fail "  工作区不干净时拒绝接入" "$kit/adopt" "$E" --ref HEAD
+rm dirty.txt
+expect_ok "  adopt 完成" "$kit/adopt" "$E" --ref HEAD
+[ "$(git branch --show-current)" = agent-kit-adopt ] && ok "  在新分支 agent-kit-adopt 上" || bad "  分支不对"
+grep -q "secret.env" .gitignore && grep -q ".agent-kit/ralph" .gitignore && ok "  .gitignore 保留原内容并补上条目" || bad "  .gitignore 不对"
+head -1 CLAUDE.md | grep -q "@AGENTS.md" && grep -q "提交前跑测试" CLAUDE.md && ok "  CLAUDE.md 保留原内容，开头导入 AGENTS.md" || bad "  CLAUDE.md 不对"
+grep -q "<!-- TRELLIS:START -->" AGENTS.md && grep -q "<!-- AGENT-KIT:START -->" AGENTS.md && grep -q "原有的项目说明" AGENTS.md && grep -q "只用标准库" AGENTS.md \
+  && ok "  原 AGENTS.md 并进「原有的项目说明（待整理）」" || bad "  AGENTS.md 合并不对"
+python3 - <<'PY2' && ok "  settings.json：原权限和 hook + Trellis + agent-kit 的 hooks" || bad "  settings.json 合并不对"
+import json; d=json.load(open(".claude/settings.json")); h=d["hooks"]
+assert "Bash(make test)" in d["permissions"]["allow"]
+assert "PostToolUse" in h and "SessionStart" in h and "Stop" in h and "SubagentStop" in h
+PY2
+[ -f .github/workflows/ci.yml ] && [ -f .github/workflows/agent-kit.yml ] && ok "  原 CI 保留，agent-kit 的 CI 另起文件" || bad "  CI 文件不对"
+grep -q "项目自己的检查" .agent-kit/legacy/scripts/check && grep -q "harness 自检" scripts/check && ok "  同名的 scripts/check 移到 legacy，等接入任务处理" || bad "  scripts/check 处理不对"
+grep -q "legacy/scripts/check" .agent-kit/ADOPT.md && ok "  ADOPT.md 列出了待处理的 legacy 文件" || bad "  ADOPT.md 没列 legacy"
+ls .trellis/tasks | grep -q adopt-agent-kit && ok "  建了 Trellis 接入任务" || bad "  没建 Trellis 任务"
+git diff --quiet main -- app.py && ok "  没碰业务代码" || bad "  改动了业务代码"
+[ -z "$(git status --porcelain)" ] && ok "  骨架已提交，工作区干净" || bad "  有未提交的文件"
+expect_fail "  已接入的项目再跑 adopt 会拒绝" "$kit/adopt" "$E" --ref HEAD
 cd "$kit"
 
 echo

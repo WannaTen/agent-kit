@@ -7,6 +7,11 @@ Trellis 和 agent-kit 各自拥有一部分文件，有三处需要合并：
   2. .claude/settings.json：保留 Trellis 的 hooks，加上 agent-kit 的 Stop hook 和
      trellis-check 子 agent 结束时的 SubagentStop hook（都跑 .claude/hooks/stop-check.sh）。
   3. skills：agent-kit 的 skills 放在 .agents/skills/（Codex 等读），复制一份到 .claude/skills/。
+另外：CLAUDE.md 第一行确保是 @AGENTS.md；.gitignore 补上 agent-kit 需要的条目。
+
+已有项目接入时（adopt 脚本），项目原来的 AGENTS.md 和 .claude/settings.json 会先移到
+.agent-kit/legacy/，这里把它们合并进来后删除：原 AGENTS.md 的内容放进"原有的项目说明（待整理）"，
+原 settings.json 的权限等设置和 hooks 合并进 Trellis 的 settings.json。
 
 用法：scripts/sync-agent-config           # 修复
       scripts/sync-agent-config --check   # 只检查，不一致时退出码 1（doctor 用）
@@ -34,6 +39,8 @@ NOTES = """
 """
 
 root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+legacy = root / ".agent-kit/legacy"
+GITIGNORE = [".agent-kit/ralph/*.log", "__pycache__/"]
 check_only = "--check" in sys.argv
 problems: list[str] = []
 
@@ -50,6 +57,12 @@ def agents_md() -> None:
         new = kit + ("\n" + cur if cur.strip() else "")
     if "## 本项目特有的注意事项" not in new:
         new = new.rstrip("\n") + "\n" + NOTES
+    old = legacy / "AGENTS.md"
+    if old.exists() and not check_only:
+        body = old.read_text().strip()
+        new = new.rstrip("\n") + "\n\n## 原有的项目说明（待整理）\n\n<!-- 接入 agent-kit 前的 AGENTS.md。接入任务会把其中的规则移到 .trellis/spec/，事实性说明留在上面一节，然后删掉这一节。 -->\n\n" + body + "\n"
+        old.unlink()
+        print("  已合并：原 AGENTS.md → 「原有的项目说明（待整理）」")
     if "<!-- TRELLIS:START -->" not in new:
         problems.append("AGENTS.md 里没有 Trellis 块（先运行 trellis init 或 trellis update）")
     if new != cur:
@@ -58,9 +71,33 @@ def agents_md() -> None:
             path.write_text(new)
 
 
+def merge_settings(base: dict, old: dict) -> dict:
+    """old 的设置并进 base：hooks 按事件追加（去重），列表合并去重，字典递归，其他键以 old 为准。"""
+    for k, v in old.items():
+        if k == "hooks" and isinstance(v, dict):
+            hooks = base.setdefault("hooks", {})
+            for event, entries in v.items():
+                cur = hooks.setdefault(event, [])
+                cur.extend(e for e in entries if e not in cur)
+        elif isinstance(v, dict) and isinstance(base.get(k), dict):
+            merge_settings(base[k], v)
+        elif isinstance(v, list) and isinstance(base.get(k), list):
+            base[k] = base[k] + [x for x in v if x not in base[k]]
+        else:
+            base[k] = v
+    return base
+
+
 def settings() -> None:
     path = root / ".claude/settings.json"
     data = json.loads(path.read_text()) if path.exists() else {}
+    old = legacy / ".claude/settings.json"
+    if old.exists() and not check_only:
+        data = merge_settings(data, json.loads(old.read_text()))
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        old.unlink()
+        print("  已合并：原 .claude/settings.json → Trellis 的 settings.json")
     hooks = data.setdefault("hooks", {})
     if "SessionStart" not in hooks:
         problems.append(".claude/settings.json 里没有 Trellis 的 SessionStart hook（trellis update 可以恢复）")
@@ -96,9 +133,30 @@ def skills() -> None:
                 shutil.copytree(src, dst)
 
 
+def claude_md() -> None:
+    path = root / "CLAUDE.md"
+    cur = path.read_text() if path.exists() else ""
+    if not cur.startswith("@AGENTS.md"):
+        problems.append("CLAUDE.md 第一行应是 @AGENTS.md")
+        if not check_only:
+            path.write_text("@AGENTS.md\n" + ("\n" + cur if cur.strip() else ""))
+
+
+def gitignore() -> None:
+    path = root / ".gitignore"
+    lines = path.read_text().splitlines() if path.exists() else []
+    missing = [x for x in GITIGNORE if x not in lines]
+    if missing:
+        problems.append(".gitignore 缺少 " + "、".join(missing))
+        if not check_only:
+            path.write_text("\n".join(lines + ["", "# agent-kit"] + missing).lstrip("\n") + "\n")
+
+
 agents_md()
 settings()
 skills()
+claude_md()
+gitignore()
 if check_only:
     for p in problems:
         print(f"  ✗ {p}（运行 scripts/sync-agent-config 修复）", file=sys.stderr)

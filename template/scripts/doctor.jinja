@@ -63,14 +63,24 @@ for f in scripts/* .githooks/* .claude/hooks/*.sh; do
   [ -f "$f" ] && [ ! -x "$f" ] && fail "$f 不可执行（chmod +x $f）"
 done
 
-# 5. 初始化是否完成
+# 5. 偶发失败的写法：pipefail 下 `命令 | grep -q`，grep 找到就退出，前面的命令写入失败（curl 报 23、
+#    其他命令收到 SIGPIPE），整条管道随机判失败。先把输出存进变量再 grep。
+for f in scripts/smoke scripts/check scripts/verify; do
+  [ -f "$f" ] || continue
+  grep -q pipefail "$f" || continue
+  grep -nE '\|[[:space:]]*grep[[:space:]]+(-[a-zA-Z]*q|--quiet)' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | while IFS= read -r l; do
+    echo "  ✗ $f:${l%%:*} 在 pipefail 下用了 '| grep -q'，会偶发失败。改成：out=\$(命令); grep -q 模式 <<<\"\$out\"" >&2; echo x
+  done | grep -q x && fails=$((fails+1))
+done
+
+# 6. 初始化是否完成
 grep -q 'AGENT_KIT_SMOKE_TODO' scripts/smoke && warn "scripts/smoke 还没写（初始化必做项）"
 if [ -z "${CI:-}" ] && [ "$(git config core.hooksPath)" != ".githooks" ]; then
   echo "  ! git hooks 未启用，运行 scripts/setup" >&2; warns=$((warns+1))
 fi
 {%- if team_mode %}
 
-# 6. 多人模式：规则和共享契约要有所有者
+# 7. 多人模式：规则和共享契约要有所有者
 if [ ! -f .github/CODEOWNERS ]; then
   fail "多人模式需要 .github/CODEOWNERS"
 else

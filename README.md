@@ -24,6 +24,21 @@ scripts/doctor --strict && scripts/verify
 
 初始化验收清单在生成项目的 `docs/agent-kit.md`。
 
+### 已有项目
+
+```sh
+/workspace/agent-kit/adopt <项目目录>            # 默认 Trellis 模式；可加 -d use_trellis=false -d team_mode=true 等
+cd <项目目录>
+claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"   # 或交给任意 agent
+scripts/doctor --strict && scripts/verify           # 然后开 PR 让人看一遍
+```
+
+`adopt` 要求工作区干净，会新建 `agent-kit-adopt` 分支，先把模板渲染到临时目录逐个比对，再生成：
+- 项目自己拥有的文件不覆盖：`.gitignore`（只补条目）、`CLAUDE.md`（开头加一行 `@AGENTS.md`）、PR 模板、CODEOWNERS、架构文档、smoke。
+- 原 `AGENTS.md`、`.claude/settings.json` 自动合并：前者并进 `AGENTS.md` 末尾的「原有的项目说明（待整理）」，后者的权限和 hooks 并进新的 settings。
+- 其他同名文件（如项目已有的 `scripts/check`）移到 `.agent-kit/legacy/`。agent-kit 的 CI 用单独的 `agent-kit.yml`，不碰项目原有的 workflow。
+- 写好接入任务 `.agent-kit/ADOPT.md`（Trellis 模式同时建成 Trellis 任务）：让检查命令对接项目**已经在用**的工具（不强加 ruff、pytest 等）、处理本来就红的基线、写 smoke、根据代码写架构文档、迁移原有规则、处理 legacy 文件。完成标准包括故意改坏代码会被拦下、原有测试和 CI 一个不少。
+
 模板改进后，在项目里：
 
 ```sh
@@ -38,7 +53,7 @@ copier update -a .agent-kit/copier-answers.yml --trust
 | 知识 | `docs/architecture.md`、`docs/code-standards.md`、`docs/decisions/`、`LESSONS.md` | 写进仓库的才算数 |
 | 判定 | `scripts/check`、`verify`、`smoke`、`risk`、`doctor` | 本地和 CI 同一个入口 |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 坏代码推不上去；Claude Code 在 check 不过时不能结束 |
-| 最终判定 | `.github/workflows/ci.yml` | `verify` + `risk`（用基线分支的规则评判 PR） |
+| 最终判定 | `.github/workflows/agent-kit.yml` | `verify` + `risk`（用基线分支的规则评判 PR） |
 | 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start、verify、ship、decision、retro、gc |
 | 自我修正 | `retro`（每天）、`gc`（每周）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
 | 多人模式 | `.github/CODEOWNERS`、任务认领、规则所有者 | 只多这三样 |
@@ -66,10 +81,11 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 tests/selftest.sh
 ```
 
-用模板生成真实项目（示例 todo CLI），验证 67 项：生成和初始化检查、故意改坏代码被 smoke 拦下（单元测试仍然是绿的）、风险判断和测试削弱识别、Stop hook、doctor 的各种损坏检测、ralph 的停止条件、pre-push 拦截、单人/多人/Node 模式生成、copier update 保留项目自己的改动；Trellis 模式下的合并结果、被覆盖后的检测和修复、SubagentStop hook、风险分级、升级 agent-kit 后 Trellis 块和项目说明都保留。
+用模板生成真实项目（示例 todo CLI），验证 83 项：生成和初始化检查、故意改坏代码被 smoke 拦下（单元测试仍然是绿的）、风险判断和测试削弱识别、Stop hook、doctor 的各种损坏检测、ralph 的停止条件、pre-push 拦截、单人/多人/Node 模式生成、copier update 保留项目自己的改动；Trellis 模式下的合并结果、被覆盖后的检测和修复、SubagentStop hook、风险分级、升级 agent-kit 后 Trellis 块和项目说明都保留；已有项目接入时各类冲突文件的处理；doctor 发现偶发失败的 `| grep -q` 写法。
 
 另外做过真实 agent 试用（2026-12-07，未写进自测）：
 - **Claude Code + Trellis 模式**：headless、无人值守完成"加 done 命令"。它建了 Trellis 任务，写了 `prd.md` 和 `design.md`，派 `trellis-implement` 实现、`trellis-check` 检查（跑了 `scripts/check`，并故意改坏代码确认测试会失败），用 `trellis-update-spec` 补了 spec，提交前后都跑了 `scripts/verify`，然后跑了 `scripts/risk`，最后归档任务、写工作日志。另一次运行确认了 SubagentStop（trellis-check）和 Stop hook 都会触发（`.git/agent-kit-hooks.log` 有记录）。
+- **已有项目接入**：在 agent-memory-hub 的副本上（另外加了一份 CLAUDE.md、settings.json 和 ci.yml，模拟已有配置）跑 `adopt`，再让 Claude Code 无人值守地完成接入任务。它沿用了项目原有的 `unittest`，没有引入 ruff、pytest，还把"只用标准库"这条规则写成了检查脚本；smoke 起真实服务，走"采集 → 查询 → 脱敏 → trace"并测了 403；故意关掉脱敏，测试和 smoke 都拦下了。项目原有测试和 CI 没动。复跑时发现它写的 smoke 有偶发失败（pipefail 下 `curl | grep -q`），于是把这类写法加进了 doctor 和硬规则；对这个项目 `copier update` 后，doctor 也指出了那一行。
 - **Codex + Trellis 模式**：能按顺序说出组合后的流程和完成定义，并分清哪些 skill 来自 Trellis、哪些来自 agent-kit。
 - **Claude Code**：headless 完成"加 done 命令"。它读了 AGENTS.md 和 skills，写了决策记录，补了测试和 smoke，故意改坏代码证明检查有效，只报告了实际跑过的命令。Stop hook 也正常触发。
 - **Codex**：从 `.agents/skills/` 发现了全部 6 个 skill，能正确说出完成的定义和该跑的命令。

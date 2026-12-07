@@ -14,6 +14,16 @@ _message_after_copy: |
     3. 补 {{ kb }}/architecture.md
     4. scripts/doctor --strict && scripts/verify
   完整的初始化清单见 docs/agent-kit.md 的「初始化验收」。
+# 这些文件生成一次后归项目所有：已存在就不覆盖（已有项目接入时保护项目自己的版本），copier update 也不再改
+_skip_if_exists:
+  - ".gitignore"
+  - "CLAUDE.md"
+  - "LESSONS.md"
+  - "scripts/smoke"
+  - ".github/CODEOWNERS"
+  - ".github/pull_request_template.md"
+  - ".github/ISSUE_TEMPLATE/task.md"
+  - "{{ kb }}/architecture.md"
 _exclude:
   - "_partials"
   - "copier.yml"

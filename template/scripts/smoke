@@ -6,12 +6,14 @@
 #   - 从干净状态开始（临时目录、临时数据库、随机端口），跑完清理。
 #   - 断言具体结果：输出内容、HTTP 状态和响应体、文件或数据库里的状态。
 #   - 写完后故意改坏一处核心逻辑，确认这里会失败，再改回来。
+#   - 不要写 `curl ... | grep -q ...`：pipefail 下 grep 提前退出会让 curl 报错，smoke 偶发失败。
+#     先存变量：out=$(curl ...); grep -q 模式 <<<"$out"（scripts/doctor 会检查）
 #
 # 例子（CLI）：
 #   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 #   out=$(uv run mycli add "买牛奶" --db "$tmp/db.json")
 #   grep -q "已添加" <<<"$out"
-#   uv run mycli list --db "$tmp/db.json" | grep -q "买牛奶"
+#   list=$(uv run mycli list --db "$tmp/db.json"); grep -q "买牛奶" <<<"$list"
 #
 # 例子（HTTP 服务）：
 #   起服务到随机端口，curl 关键接口，检查状态码和响应体，最后 kill 掉。

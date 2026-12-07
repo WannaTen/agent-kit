@@ -14,7 +14,7 @@
 | 知识 | `{{ kb }}/architecture.md`、`{{ kb }}/code-standards.md`、{% if use_trellis %}`{{ kb }}/verification.md`、`.trellis/spec/` 其他层{% else %}`docs/decisions/`{% endif %}、`LESSONS.md` | 写下来的才算数，对话里的不算 |
 | 判定 | `scripts/check`（快）、`scripts/verify`（全量）、`scripts/smoke`、`scripts/risk`、`scripts/doctor` | 本地和 CI 用同一套命令 |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh`{% if use_trellis %}（主会话 Stop 和 trellis-check 子 agent 结束时都会跑）{% endif %} | 让错误早点暴露；不是最终判定 |
-| 最终判定 | `.github/workflows/ci.yml` + 分支保护 | 只有 CI 绿的能进主干 |
+| 最终判定 | `.github/workflows/agent-kit.yml` + 分支保护 | 只有 CI 绿的能进主干 |
 {% if use_trellis %}| 任务流程 | `.trellis/workflow.md`、`.trellis/tasks/`、`trellis-*` skills 和子 agent | 规划 → 实现 → 检查 → 沉淀 spec → 提交 → finish-work |
 | 交付和回路 | agent-kit skills（`.agents/skills/` 和 `.claude/skills/` 各一份，`scripts/sync-agent-config` 同步） | verify、ship、retro、gc |
 {% else %}| 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start → verify → ship；retro、gc、decision |
@@ -57,7 +57,7 @@
 | 中 | 同上{% if team_mode %} + 一位同事批准（看设计和取舍，不逐行读）{% endif %} |
 | 高（判定规则、共享契约、持久数据、测试被削弱） | 同上 + {% if team_mode %}CODEOWNERS 所有者批准{% else %}你本人确认{% endif %}；测试被削弱还需要 `allow-test-weakening` 标签 |
 
-**并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 PR，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（PR 多了就开 GitHub 合并队列，`ci.yml` 已经监听 `merge_group`）。
+**并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 PR，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（PR 多了就开 GitHub 合并队列，`agent-kit.yml` 已经监听 `merge_group`）。
 
 ## 自我修正回路
 

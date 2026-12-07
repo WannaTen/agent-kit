@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""把 agent-kit 接入一个已有项目。
+
+用法：
+  /workspace/agent-kit/adopt <项目目录> [--ref <模板版本>] [-d 键=值 ...]
+
+  -d 会原样传给 copier，例如 -d use_trellis=false -d team_mode=true -d "owners=@alice"。
+  不指定 stack 时按项目文件猜（pyproject.toml / *.py → python，package.json → node，否则 other）。
+
+做的事：
+  1. 检查工作区干净，新建分支 agent-kit-adopt。
+  2. 先把模板渲染到临时目录，和项目逐个文件对比，处理冲突：
+     - 项目自己拥有的文件（.gitignore、CLAUDE.md、PR 模板、CODEOWNERS 等）：保留项目的版本
+     - AGENTS.md、.claude/settings.json：先移到 .agent-kit/legacy/，生成后自动合并
+     - 其他同名文件（比如项目已有 scripts/check）：移到 .agent-kit/legacy/，交给接入任务处理
+  3. 用 copier 生成（Trellis 模式会顺带 trellis init 并合并配置）。
+  4. 写接入任务 .agent-kit/ADOPT.md（Trellis 模式同时建成 Trellis 任务），提交到分支。
+接下来让 agent 按 ADOPT.md 把检查命令、smoke、架构文档对接到项目实际情况。
+"""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent
+BRANCH = "agent-kit-adopt"
+# 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
+PROJECT_OWNED = {".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
+                 ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
+                 "docs/architecture.md", ".trellis/spec/project/architecture.md"}
+MERGED = {"AGENTS.md", ".claude/settings.json"}
+
+
+def run(cmd, cwd=None, check=True, capture=False):
+    r = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture)
+    if check and r.returncode != 0:
+        if capture:
+            sys.stderr.write(r.stdout + r.stderr)
+        sys.exit(f"命令失败：{' '.join(map(str, cmd))}")
+    return r
+
+
+def die(msg):
+    sys.exit(f"adopt：{msg}")
+
+
+def parse_args(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        sys.exit(0)
+    proj = Path(argv[0]).resolve()
+    ref, data = None, []
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--ref":
+            ref = argv[i + 1]; i += 2
+        elif argv[i] == "-d":
+            data.append(argv[i + 1]); i += 2
+        else:
+            die(f"未知参数 {argv[i]}")
+    return proj, ref, data
+
+
+def guess_stack(proj: Path) -> str:
+    if (proj / "pyproject.toml").exists() or (proj / "setup.py").exists() or any(proj.glob("*.py")):
+        return "python"
+    if (proj / "package.json").exists():
+        return "node"
+    return "other"
+
+
+def answers(data):
+    d = {}
+    for kv in data:
+        k, _, v = kv.partition("=")
+        d[k] = v
+    return d
+
+
+def merge_settings(base: dict, old: dict) -> dict:
+    for k, v in old.items():
+        if k == "hooks" and isinstance(v, dict):
+            hooks = base.setdefault("hooks", {})
+            for event, entries in v.items():
+                cur = hooks.setdefault(event, [])
+                cur.extend(e for e in entries if e not in cur)
+        elif isinstance(v, dict) and isinstance(base.get(k), dict):
+            merge_settings(base[k], v)
+        elif isinstance(v, list) and isinstance(base.get(k), list):
+            base[k] = base[k] + [x for x in v if x not in base[k]]
+        else:
+            base[k] = v
+    return base
+
+
+def stash(proj: Path, rel: str, moved: list):
+    src = proj / rel
+    dst = proj / ".agent-kit/legacy" / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    moved.append(rel)
+
+
+def main():
+    proj, ref, data = parse_args(sys.argv[1:])
+    if not (proj / ".git").exists():
+        die(f"{proj} 不是 git 仓库的根目录")
+    if run(["git", "status", "--porcelain"], cwd=proj, capture=True).stdout.strip():
+        die("工作区有未提交的改动，先提交或暂存再接入")
+    if (proj / ".agent-kit/copier-answers.yml").exists():
+        die("这个项目已经接入过 agent-kit，升级用：copier update -a .agent-kit/copier-answers.yml --trust")
+    if run(["git", "rev-parse", "--verify", "-q", BRANCH], cwd=proj, check=False, capture=True).returncode == 0:
+        die(f"分支 {BRANCH} 已存在")
+
+    ans = answers(data)
+    if "stack" not in ans:
+        data.append(f"stack={guess_stack(proj)}")
+    if "project_name" not in ans:
+        data.append(f"project_name={proj.name}")
+    ans = answers(data)
+    trellis = ans.get("use_trellis", "true").lower() not in ("false", "0", "no")
+    dflags = [x for kv in data for x in ("-d", kv)]
+    refflags = ["--vcs-ref", ref] if ref else []
+
+    run(["git", "checkout", "-q", "-b", BRANCH], cwd=proj)
+
+    # 1. 渲染到临时目录，找出冲突
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "render"
+        run(["copier", "copy", "--trust", "--defaults", "--skip-tasks", "-q", *refflags, *dflags, str(KIT), str(out)], capture=True)
+        rendered = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() or p.is_symlink())
+
+    moved, kept = [], []
+    for rel in rendered:
+        target = proj / rel
+        if not (target.exists() or target.is_symlink()):
+            continue
+        if rel in PROJECT_OWNED:
+            kept.append(rel)
+        else:
+            stash(proj, rel, moved)
+    # Trellis 模式：AGENTS.md、settings.json 不在渲染结果里，但 trellis init 遇到已有文件会跳过
+    if trellis and not (proj / ".trellis/.version").exists():
+        for rel in MERGED:
+            if (proj / rel).exists() and rel not in moved:
+                stash(proj, rel, moved)
+    # 非 Trellis 模式下 .claude/skills 要做成符号链接；项目原有的 skills 挪到 .agents/skills
+    if not trellis and (proj / ".claude/skills").is_dir() and not (proj / ".claude/skills").is_symlink():
+        (proj / ".agents/skills").mkdir(parents=True, exist_ok=True)
+        for d in (proj / ".claude/skills").iterdir():
+            if not (proj / ".agents/skills" / d.name).exists():
+                shutil.move(str(d), str(proj / ".agents/skills" / d.name))
+        shutil.rmtree(proj / ".claude/skills")
+        moved.append(".claude/skills/*（已移到 .agents/skills/）")
+
+    # 2. 生成
+    print("生成 agent-kit 文件……")
+    run(["copier", "copy", "--trust", "--defaults", "--overwrite", "-q", *refflags, *dflags, str(KIT), str(proj)], capture=True)
+
+    # 3. 非 Trellis 模式：在这里合并 settings.json 和 .gitignore（Trellis 模式由 sync-agent-config 做）
+    if not trellis:
+        old = proj / ".agent-kit/legacy/.claude/settings.json"
+        if old.exists():
+            cur = proj / ".claude/settings.json"
+            cur.write_text(json.dumps(merge_settings(json.loads(cur.read_text()), json.loads(old.read_text())), ensure_ascii=False, indent=2) + "\n")
+            old.unlink()
+        gi = proj / ".gitignore"
+        lines = gi.read_text().splitlines() if gi.exists() else []
+        add = [x for x in [".agent-kit/ralph/*.log", "__pycache__/"] if x not in lines]
+        if add:
+            gi.write_text("\n".join(lines + ["", "# agent-kit"] + add).lstrip("\n") + "\n")
+        cm = proj / "CLAUDE.md"
+        if cm.exists() and not cm.read_text().startswith("@AGENTS.md"):
+            cm.write_text("@AGENTS.md\n\n" + cm.read_text())
+
+    # 4. 接入任务
+    remaining = sorted(str(p.relative_to(proj / ".agent-kit/legacy")) for p in (proj / ".agent-kit/legacy").rglob("*") if p.is_file()) \
+        if (proj / ".agent-kit/legacy").exists() else []
+    kb = ".trellis/spec/project" if trellis else "docs"
+    adopt_md = render_adopt(proj.name, kb, trellis, remaining, kept)
+    (proj / ".agent-kit/ADOPT.md").write_text(adopt_md)
+    if trellis:
+        r = run(["python3", ".trellis/scripts/task.py", "create", "接入 agent-kit", "--slug", "adopt-agent-kit",
+                 "--description", "把 agent-kit 的检查、smoke、架构文档对接到本项目的实际情况", "--no-start"],
+                cwd=proj, check=False, capture=True)
+        tasks = sorted((proj / ".trellis/tasks").glob("*-adopt-agent-kit"))
+        if tasks:
+            (tasks[-1] / "prd.md").write_text(adopt_md)
+        else:
+            print("  ! 没能创建 Trellis 任务（" + (r.stderr.strip() or r.stdout.strip())[:200] + "），接入任务见 .agent-kit/ADOPT.md")
+
+    run(["git", "add", "-A"], cwd=proj)
+    run(["git", "commit", "-q", "--no-verify", "-m", "接入 agent-kit 骨架（接入任务见 .agent-kit/ADOPT.md）"], cwd=proj)
+
+    print(f"\n已在分支 {BRANCH} 上提交 agent-kit 骨架。")
+    if kept:
+        print("保留了项目自己的：" + "、".join(kept))
+    if remaining:
+        print("移到 .agent-kit/legacy/ 待处理：" + "、".join(remaining))
+    print(f"""
+下一步：让 agent 完成接入任务，例如
+  cd {proj}
+  claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
+完成后检查：scripts/doctor --strict && scripts/verify，再开 PR 让人看一遍。""")
+
+
+def render_adopt(name, kb, trellis, remaining, kept):
+    legacy = "\n".join(f"  - `.agent-kit/legacy/{r}`" for r in remaining) or "  - （没有）"
+    keptl = "、".join(f"`{k}`" for k in kept) or "（没有）"
+    return f"""# 接入 agent-kit：{name}
+
+agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`）。默认的检查命令、smoke、架构文档都是通用模板，**还没有对接本项目的实际情况**。这个任务就是做这件事。
+
+目标：`scripts/doctor --strict` 和 `scripts/verify` 在本项目上真实地通过，并且能拦下故意引入的错误；项目原有的行为、测试和 CI 一个都不丢。
+
+## 背景
+
+- 保留了项目自己的版本、没有覆盖：{keptl}
+- 和 agent-kit 同名、被移到 `.agent-kit/legacy/` 等你处理的文件：
+{legacy}
+{"- 原来的 `AGENTS.md`、`.claude/settings.json` 已自动合并：原 AGENTS.md 在 `AGENTS.md` 末尾的「原有的项目说明（待整理）」，原 settings 的权限和 hooks 已并入 `.claude/settings.json`。" if trellis else "- 原来的 `AGENTS.md`（如果有）在 `.agent-kit/legacy/AGENTS.md`，需要你把内容并进新的 `AGENTS.md`；原 `.claude/settings.json` 已合并。"}
+
+## 步骤
+
+1. **摸清项目现状。** 读 README、已有的 CI 配置、构建/包管理文件（Makefile、pyproject、package.json……）、`CLAUDE.md` 和原有的项目说明。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
+2. **对接检查命令。** 改写 `scripts/check`（快）和 `scripts/verify`（全量），让它们调用**项目已经在用**的命令。不要引入项目没有的工具链（比如项目只用标准库 unittest，就不要换成 pytest；项目没用 ruff，就不要默认加 ruff）。`scripts/setup` 也改成项目实际的安装方式。
+3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR 里列出遗留问题。
+4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
+5. **写架构文档。** 根据代码填 `{kb}/architecture.md`：模块、依赖方向、数据归属、对外契约、核心用户路径。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
+6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 里的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
+7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI workflow 保留；agent-kit 的 CI 是 `.github/workflows/agent-kit.yml`，如果和原有 CI 重复跑同样的测试，在 PR 里说明，由人决定保留哪个。
+8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths`：数据库迁移、对外 API 定义、持久数据格式、鉴权等目录设为 high。
+{"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else ""}
+
+## 完成标准
+
+- `scripts/doctor --strict` 通过；`scripts/verify` 在 HEAD 上通过。
+- 故意改坏一处核心逻辑，`scripts/verify` 会失败（smoke 或测试拦下），改回后通过。在报告里写明改了什么、哪一步拦下的。
+- 项目原有的测试一个没删、没跳过、断言没放宽（`scripts/risk --base main` 不报"测试被削弱"）；原有的 CI workflow 还在。
+- 没有批量改动和接入无关的业务代码。
+- `.agent-kit/legacy/` 已清空删除，`AGENTS.md` 里没有「原有的项目说明（待整理）」。
+- 报告：对接了哪些命令、smoke 覆盖哪条路径、遗留的红色基线、需要人决定的事（例如两套 CI 是否合并、分支保护何时打开）。
+"""
+
+
+if __name__ == "__main__":
+    main()
