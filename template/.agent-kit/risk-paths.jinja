@@ -1,12 +1,26 @@
 # 风险路径规则：<high|medium|low> <glob>，按顺序匹配，第一条命中的生效。
 # glob 里的 * 可以跨目录。按项目实际情况增删。
+{% if use_trellis -%}
+# Trellis 的任务记录和工作日志：每个任务都会改，不算风险
+low .trellis/tasks/*
+low .trellis/workspace/*
+# 项目硬规则：高风险（必须排在 .trellis/spec/* 前面）
+high .trellis/spec/project/code-standards.md
+# 其他 spec 由 trellis-update-spec 频繁补充：中风险
+medium .trellis/spec/*
+# Trellis 的流程、脚本、配置：改了等于改流程
+high .trellis/*
+high .codex/*
+high .agents/*
+high .claude/*
+{% endif -%}
 # smoke 随功能增长，按测试处理（删检查会被识别为削弱测试），不按判定规则处理
 low scripts/smoke
 # 判定规则本身：改了就是高风险
 high AGENTS.md
 high CLAUDE.md
-high docs/code-standards.md
-high scripts/*
+{% if not use_trellis %}high docs/code-standards.md
+{% endif %}high scripts/*
 high .github/*
 high .agent-kit/*
 high .githooks/*
@@ -21,4 +35,4 @@ medium pyproject.toml
 medium package.json
 medium uv.lock
 medium package-lock.json
-medium docs/architecture.md
+medium {{ kb }}/architecture.md

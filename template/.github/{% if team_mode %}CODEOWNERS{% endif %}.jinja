@@ -6,14 +6,23 @@
 # 判定规则本身（scripts/doctor 会检查这几行存在）
 /AGENTS.md {{ o }}
 /CLAUDE.md {{ o }}
-/docs/code-standards.md {{ o }}
+/{{ kb }}/code-standards.md {{ o }}
 /scripts/ {{ o }}
 /.github/ {{ o }}
 /.agent-kit/ {{ o }}
 /.githooks/ {{ o }}
 /.claude/ {{ o }}
 /.agents/ {{ o }}
+{%- if use_trellis %}
+/.codex/ {{ o }}
+/.trellis/workflow.md {{ o }}
+/.trellis/config.yaml {{ o }}
+/.trellis/scripts/ {{ o }}
+/.trellis/agents/ {{ o }}
+{%- endif %}
 
 # 共享契约（按项目修改）
-/docs/architecture.md {{ o }}
+/{{ kb }}/architecture.md {{ o }}
+{%- if not use_trellis %}
 /docs/decisions/ {{ o }}
+{%- endif %}

@@ -13,7 +13,7 @@ fails=0; warns=0
 fail() { echo "  ✗ $*" >&2; fails=$((fails+1)); }
 warn() { if [ $strict = 1 ]; then fail "$*"; else echo "  ! $*" >&2; warns=$((warns+1)); fi; }
 
-max_lines=${AGENT_KIT_AGENTS_MAX_LINES:-100}
+max_lines=${AGENT_KIT_AGENTS_MAX_LINES:-{% if use_trellis %}130{% else %}100{% endif %}}
 
 # 1. 入口文件
 if [ ! -f AGENTS.md ]; then
@@ -22,18 +22,28 @@ else
   n=$(wc -l < AGENTS.md)
   [ "$n" -le "$max_lines" ] || fail "AGENTS.md 有 $n 行，超过 $max_lines 行。把细节移到 docs/，这里只留目录"
   # AGENTS.md 里用反引号引用的仓库路径必须存在
-  grep -oE '`(docs|scripts|\.agents|\.github|loops)/[^` ]*`' AGENTS.md | tr -d '`' | sort -u | while read -r p; do
+  grep -oE '`(docs|scripts|\.agents|\.github|\.trellis|loops)/[^` ]*`' AGENTS.md | tr -d '`' | sort -u | while read -r p; do
     [ -e "${p%/}" ] || echo "  ✗ AGENTS.md 引用的 $p 不存在"
   done | { grep . >&2 && exit 1 || exit 0; } || fails=$((fails+1))
 fi
 grep -q '^@AGENTS.md' CLAUDE.md 2>/dev/null || fail "CLAUDE.md 应当只导入 AGENTS.md（内容为 @AGENTS.md），避免两份规则分叉"
 
 # 2. 知识文件
-for f in docs/architecture.md docs/code-standards.md LESSONS.md docs/agent-kit.md; do
+for f in {{ kb }}/architecture.md {{ kb }}/code-standards.md LESSONS.md docs/agent-kit.md{% if use_trellis %} {{ kb }}/index.md {{ kb }}/verification.md{% endif %}; do
   [ -f "$f" ] || fail "缺少 $f"
 done
-grep -q 'AGENT_KIT_TODO' docs/architecture.md 2>/dev/null && warn "docs/architecture.md 还是模板内容，请写入实际的模块和依赖方向"
+grep -q 'AGENT_KIT_TODO' {{ kb }}/architecture.md 2>/dev/null && warn "{{ kb }}/architecture.md 还是模板内容，请写入实际的模块和依赖方向"
 
+{%- if use_trellis %}
+# 3. Trellis 和 agent-kit 的合并状态：AGENTS.md 两个块、settings.json 两边的 hooks、两处 skills
+[ -f .trellis/.version ] || fail "缺少 .trellis/（运行：npx --package=@mindfoldhq/trellis@{{ trellis_version }} -- trellis init {{ trellis_platforms }} -y）"
+python3 scripts/sync-agent-config --check || fails=$((fails+1))
+[ -f .trellis/workflow.md ] || fail "缺少 .trellis/workflow.md"
+if [ -z "${CI:-}" ] && [ ! -f .trellis/.developer ]; then
+  echo "  ! 这个 checkout 还没登记 Trellis 开发者身份，运行 scripts/setup" >&2; warns=$((warns+1))
+fi
+for d in .agents/skills/*/; do
+{%- else %}
 # 3. skills：.agents/skills 是唯一来源，.claude/skills 链接过去
 [ -d .agents/skills ] || fail "缺少 .agents/skills/"
 if [ -L .claude/skills ]; then
@@ -42,6 +52,7 @@ else
   fail ".claude/skills 应是指向 ../.agents/skills 的符号链接（运行：ln -s ../.agents/skills .claude/skills）"
 fi
 for d in .agents/skills/*/; do
+{%- endif %}
   s="$d/SKILL.md"
   if [ ! -f "$s" ]; then fail "$d 缺少 SKILL.md"; continue; fi
   head -5 "$s" | grep -q '^name:' && head -5 "$s" | grep -q '^description:' || fail "$s 的 frontmatter 缺 name 或 description"
@@ -64,7 +75,7 @@ if [ ! -f .github/CODEOWNERS ]; then
   fail "多人模式需要 .github/CODEOWNERS"
 else
   grep -q 'AGENT_KIT_TODO' .github/CODEOWNERS && warn ".github/CODEOWNERS 还没填负责人"
-  for p in /AGENTS.md /scripts/ /.github/ /docs/code-standards.md; do
+  for p in /AGENTS.md /scripts/ /.github/ /{{ kb }}/code-standards.md{% if use_trellis %} /.trellis/workflow.md{% endif %}; do
     grep -qE "^${p}[[:space:]]" .github/CODEOWNERS || fail ".github/CODEOWNERS 没有覆盖 $p"
   done
 fi

@@ -11,8 +11,8 @@ step "harness 自检（严格模式）"
 scripts/doctor --strict
 {% if stack == "python" %}
 step "ruff lint + format"
-uvx ruff check .
-uvx ruff format --check .
+uvx ruff check {{ ruff_exclude }}.
+uvx ruff format --check {{ ruff_exclude }}.
 step "全部测试"
 uv run pytest -q
 {%- elif stack == "node" %}

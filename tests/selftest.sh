@@ -23,12 +23,12 @@ gen() { # gen <目录> <copier 参数...>
 python_app() { # 在生成的项目里放入示例 todo CLI
   ( cd "$1" && git init -q -b main && uv init -q --package --name todo . >/dev/null 2>&1 && uv add -q --dev pytest >/dev/null 2>&1
     cp "$fx/app.py" src/todo/__init__.py; mkdir -p tests; cp "$fx/test_todo.py" tests/; cp "$fx/smoke" scripts/smoke
-    sed -i '/AGENT_KIT_TODO/d' docs/architecture.md
-    uvx ruff format -q . ; scripts/setup >/dev/null 2>&1; git add -A; git commit -qm init )
+    for a in docs/architecture.md .trellis/spec/project/architecture.md; do [ -f "$a" ] && sed -i '/AGENT_KIT_TODO/d' "$a"; done
+    uvx ruff format -q src tests ; scripts/setup >/dev/null 2>&1; git add -A; git commit -qm init )
 }
 
 echo "== 1. 生成：多人模式，Python"
-P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d team_mode=true -d "owners=@alice @bob"
+P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice @bob"
 cd "$P"
 expect_ok "未初始化完成时，普通 doctor 只警告" scripts/doctor
 expect_fail "未初始化完成时，doctor --strict 失败" scripts/doctor --strict
@@ -139,10 +139,10 @@ expect_fail "  坏代码 push 被拦下" git push -q origin badpush
 git checkout -q -f main
 
 echo "== 9. 单人模式和 Node 栈也能生成"
-S=$work/solo; expect_ok "  单人模式生成" gen "$S" -d project_name=solo -d stack=python -d team_mode=false
+S=$work/solo; expect_ok "  单人模式生成" gen "$S" -d project_name=solo -d stack=python -d use_trellis=false -d team_mode=false
 [ ! -e "$S/.github/CODEOWNERS" ] && ok "  单人模式没有 CODEOWNERS" || bad "  单人模式不应有 CODEOWNERS"
 ( cd "$S" && git init -q && scripts/doctor ) >"$work/out" 2>&1 && ok "  单人模式 doctor 通过" || { bad "  单人模式 doctor"; cat "$work/out"; }
-N=$work/node; expect_ok "  Node 栈生成" gen "$N" -d project_name=web -d stack=node -d team_mode=false
+N=$work/node; expect_ok "  Node 栈生成" gen "$N" -d project_name=web -d stack=node -d use_trellis=false -d team_mode=false
 grep -q "npm test" "$N/scripts/verify" && grep -q "setup-node" "$N/.github/workflows/ci.yml" && ok "  Node 栈命令和 CI 正确" || bad "  Node 栈渲染不对"
 uv run -q --no-project --with pyyaml python - "$P/.github/workflows/ci.yml" "$N/.github/workflows/ci.yml" "$P/.agent-kit/copier-answers.yml" <<'PY' >"$work/out" 2>&1 && ok "  CI workflow 和答案文件是合法 YAML" || { bad "  YAML 不合法"; cat "$work/out"; }
 import sys, yaml
@@ -153,14 +153,78 @@ PY
 echo "== 10. 模板升级（copier update）保留项目自己的改动"
 K2=$work/kit2; git clone -q "$kit" "$K2"; ( cd "$K2" && git checkout -q -B main HEAD )
 U=$work/upd
-copier copy --trust --vcs-ref HEAD --defaults -q -d project_name=upd -d stack=python -d team_mode=false "$K2" "$U" >/dev/null 2>&1
+copier copy --trust --vcs-ref HEAD --defaults -q -d project_name=upd -d stack=python -d use_trellis=false -d team_mode=false "$K2" "$U" >/dev/null 2>&1
 python_app "$U" >/dev/null 2>&1
 ( cd "$U" && echo "- 本项目规则：金额一律用整数分" >> docs/code-standards.md && git commit -qam "项目自己的规则" )
-( cd "$K2" && sed -i 's/^## 本项目$/9. **模板新增的通用规则（升级测试用）。**\n\n## 本项目/' template/docs/code-standards.md && git commit -qam "模板加规则" )
+( cd "$K2" && sed -i 's/^## 本项目$/9. **模板新增的通用规则（升级测试用）。**\n\n## 本项目/' template/_partials/code-standards.md.jinja && git commit -qam "模板加规则" )
 ( cd "$U" && copier update -a .agent-kit/copier-answers.yml --trust --defaults --vcs-ref HEAD -q ) >"$work/out" 2>&1
 grep -q "模板新增的通用规则" "$U/docs/code-standards.md" && ok "  模板的新规则同步进来了" || { bad "  模板改动没同步"; tail "$work/out"; }
 grep -q "金额一律用整数分" "$U/docs/code-standards.md" && ok "  项目自己加的规则保留了" || bad "  项目自己的规则丢了"
 grep -q "smoke 通过" "$U/scripts/smoke" && ok "  项目自己写的 smoke 保留了" || bad "  smoke 被覆盖"
+
+echo "== 11. Trellis 组合模式"
+T=$work/trellis
+expect_ok "  生成（含 trellis init）" gen "$T" -d project_name=todo -d stack=python -d use_trellis=true -d team_mode=true -d "owners=@alice @bob"
+cd "$T"
+grep -q "<!-- TRELLIS:START -->" AGENTS.md && grep -q "<!-- AGENT-KIT:START -->" AGENTS.md && grep -q "## 本项目特有的注意事项" AGENTS.md \
+  && ok "  AGENTS.md 同时有 Trellis 块、AGENT-KIT 块和项目说明" || bad "  AGENTS.md 合并不对"
+python3 - <<'PY2' && ok "  settings.json 同时有 Trellis 和 agent-kit 的 hooks" || bad "  settings.json 合并不对"
+import json; h=json.load(open(".claude/settings.json"))["hooks"]
+assert "SessionStart" in h and "UserPromptSubmit" in h
+assert any("stop-check.sh" in x["command"] for e in h["Stop"] for x in e["hooks"])
+assert any(e.get("matcher")=="trellis-check" for e in h["SubagentStop"])
+PY2
+[ ! -L .claude/skills ] && [ -f .claude/skills/retro/SKILL.md ] && [ -f .claude/skills/trellis-check/SKILL.md ] && [ -f .agents/skills/retro/SKILL.md ] \
+  && ok "  agent-kit 和 Trellis 的 skills 在两处都有" || bad "  skills 分布不对"
+[ ! -e .agents/skills/task-start ] && [ ! -e .agents/skills/decision ] && [ ! -e docs/architecture.md ] && [ -f .trellis/spec/project/architecture.md ] \
+  && ok "  去掉了和 Trellis 重复的 task-start、decision，知识放在 .trellis/spec/project/" || bad "  去重不对"
+grep -q "/.trellis/workflow.md @alice @bob" .github/CODEOWNERS && ok "  CODEOWNERS 覆盖 Trellis 流程文件" || bad "  CODEOWNERS 没覆盖 Trellis"
+expect_fail "  初始化未完成时 doctor --strict 失败" scripts/doctor --strict
+python_app "$T"
+git status --short .trellis .claude .codex | grep -q . && bad "  python_app 改动了 Trellis 文件" || ok "  没有改动 Trellis 自带的文件"
+expect_ok "  scripts/verify 通过（ruff 不检查 Trellis 自带脚本）" scripts/verify
+expect_ok "  Trellis 自己的任务脚本可用" python3 .trellis/scripts/task.py list
+
+# 模拟 trellis update 覆盖了 settings.json，丢掉 agent-kit 的 hook
+python3 -c "import json;d=json.load(open('.claude/settings.json'));d['hooks'].pop('Stop');json.dump(d,open('.claude/settings.json','w'))"
+expect_fail "  settings.json 丢了 agent-kit 的 hook：doctor 发现" scripts/doctor
+expect_out "  指出缺的是 Stop hook" "缺少 agent-kit 的 Stop hook"
+expect_ok "  scripts/setup 修复" scripts/setup
+expect_ok "  修复后 doctor 通过" scripts/doctor --strict
+# 有人直接改了 AGENT-KIT 块，项目说明写在末尾
+sed -i 's/^- 不为了变绿而删除/- 可以为了变绿删除/' AGENTS.md; echo "- 测试数据在 tests/data，不要提交大文件" >> AGENTS.md
+expect_fail "  AGENT-KIT 块被直接改动：doctor 发现" scripts/doctor
+scripts/sync-agent-config >/dev/null
+grep -q "^- 不为了变绿而删除" AGENTS.md && grep -q "测试数据在 tests/data" AGENTS.md && grep -q "<!-- TRELLIS:START -->" AGENTS.md \
+  && ok "  sync 恢复 AGENT-KIT 块，保留 Trellis 块和项目说明" || bad "  sync 结果不对"
+git add -A; git commit -qm "项目说明"
+
+echo '{"stop_hook_active":false,"hook_event_name":"SubagentStop","agent_type":"trellis-check"}' > "$work/sub.json"
+git checkout -q -b sub; echo "x = 1  " >> src/todo/__init__.py
+.claude/hooks/stop-check.sh < "$work/sub.json" >"$work/out" 2>&1; rc=$?
+[ $rc -eq 2 ] && ok "  trellis-check 子 agent 留下不过的代码：SubagentStop hook 打回" || bad "  SubagentStop 期望 exit 2，实际 $rc"
+git checkout -q -- .; git checkout -q main
+
+git checkout -q -b r1; mkdir -p .trellis/tasks/x; echo '{}' > .trellis/tasks/x/task.json; git add -A; git commit -qm t
+scripts/risk --base main >"$work/out" 2>&1; expect_out "  只改 Trellis 任务记录：低风险" "改动风险：低"
+git checkout -q main; git checkout -q -b r2; echo "# x" >> .trellis/workflow.md; git commit -qam w
+scripts/risk --base main >"$work/out" 2>&1; expect_out "  改 Trellis 流程文件：高风险" "改动风险：高"
+git checkout -q main; git checkout -q -b r3; echo "- 新约定" >> .trellis/spec/backend/error-handling.md; git commit -qam s
+scripts/risk --base main >"$work/out" 2>&1; expect_out "  trellis-update-spec 补充 spec：中风险" "改动风险：中"
+git checkout -q main
+
+echo "== 12. Trellis 模式下升级 agent-kit"
+K3=$work/kit3; git clone -q "$kit" "$K3"; ( cd "$K3" && git checkout -q -B main HEAD )
+V=$work/tupd
+copier copy --trust --vcs-ref HEAD --defaults -q -d project_name=tupd -d stack=python -d use_trellis=true -d team_mode=false "$K3" "$V" >/dev/null 2>&1
+python_app "$V" >/dev/null 2>&1
+( cd "$V" && echo "- 本项目：金额一律用整数分" >> AGENTS.md && git commit -qam "项目说明" )
+( cd "$K3" && sed -i 's/^## 完成的定义$/## 完成的定义\n\n- （升级测试）模板新增的完成条件。/' template/_partials/agents-body.md.jinja && git commit -qam "模板改动" )
+( cd "$V" && copier update -a .agent-kit/copier-answers.yml --trust --defaults --vcs-ref HEAD -q ) >"$work/out" 2>&1
+grep -q "模板新增的完成条件" "$V/AGENTS.md" && ok "  模板改动同步进 AGENT-KIT 块" || { bad "  AGENT-KIT 块没更新"; tail "$work/out"; }
+grep -q "<!-- TRELLIS:START -->" "$V/AGENTS.md" && grep -q "金额一律用整数分" "$V/AGENTS.md" && ok "  Trellis 块和项目说明都保留" || bad "  升级丢了内容"
+( cd "$V" && scripts/doctor --strict ) >"$work/out" 2>&1 && ok "  升级后 doctor 通过" || { bad "  升级后 doctor 失败"; cat "$work/out"; }
+cd "$kit"
 
 echo
 echo "通过 $pass，失败 $failn"

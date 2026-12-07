@@ -10,9 +10,9 @@ step "harness 自检"
 scripts/doctor
 {% if stack == "python" %}
 step "ruff lint"
-uvx ruff check .
+uvx ruff check {{ ruff_exclude }}.
 step "ruff format --check"
-uvx ruff format --check .
+uvx ruff format --check {{ ruff_exclude }}.
 step "pytest（遇到第一个失败就停）"
 uv run pytest -q -x
 {%- elif stack == "node" %}

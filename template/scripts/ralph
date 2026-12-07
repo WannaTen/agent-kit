@@ -57,8 +57,8 @@ for i in $(seq 1 "$rounds"); do
   echo "=== 第 $i/$rounds 轮 @ ${before:0:12} ===" | tee -a "$log"
 
   prompt=$(cat <<PROMPT
-你在一个有上限的自动循环里（第 $i/$rounds 轮），每轮都是新会话，你只能通过下面的文件和 git 历史了解之前的进展。
-先读 AGENTS.md。
+无人值守。你在一个有上限的自动循环里（第 $i/$rounds 轮），每轮都是新会话，你只能通过下面的文件和 git 历史了解之前的进展。
+先读 AGENTS.md。如果项目用了 Trellis，按它的流程推进同一个 Trellis 任务（已有就继续，没有就创建），创建、计划和提交都视为已批准。
 
 ## 任务（不要修改这个目标）
 $(cat "$task")

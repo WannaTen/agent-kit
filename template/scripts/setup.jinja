@@ -22,4 +22,13 @@ fi
 # TODO: 在这里写安装依赖的命令
 {%- endif %}
 
+{%- if use_trellis %}
+# Trellis：每个开发者在自己的 checkout 里登记一次身份（.trellis/.developer 不提交）
+if [ -f .trellis/.version ] && [ ! -f .trellis/.developer ]; then
+  python3 .trellis/scripts/init_developer.py "$(git config user.name || whoami)"
+fi
+# 把 agent-kit 的规则块、hooks、skills 合进 Trellis 的文件（trellis update 之后也要跑）
+python3 scripts/sync-agent-config
+{%- endif %}
+
 echo "setup 完成"

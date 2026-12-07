@@ -11,12 +11,27 @@ _message_after_copy: |
   已装好 agent-kit。接下来：
     1. cd {{ _copier_conf.dst_path }} && scripts/setup
     2. 编辑 scripts/smoke，让它从真实入口跑通一条核心用户路径
-    3. 补 docs/architecture.md
+    3. 补 {{ kb }}/architecture.md
     4. scripts/doctor --strict && scripts/verify
   完整的初始化清单见 docs/agent-kit.md 的「初始化验收」。
+_exclude:
+  - "_partials"
+  - "copier.yml"
+  - ".git"
 _tasks:
   - command: "chmod +x scripts/* .githooks/* .claude/hooks/*.sh 2>/dev/null || true"
   - command: "mkdir -p .claude && [ -e .claude/skills ] || ln -s ../.agents/skills .claude/skills"
+    when: "{{ not use_trellis }}"
+  - command: "git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b {{ default_branch }}"
+    when: "{{ use_trellis }}"
+  # 只在第一次生成时初始化 Trellis；copier update 时 .trellis 已存在，跳过
+  - command: >-
+      [ -f .trellis/.version ] || npx --yes --package=@mindfoldhq/trellis@{{ trellis_version }} --
+      trellis init {{ trellis_platforms }} -y -u "$(git config user.name || whoami)"
+    when: "{{ use_trellis }}"
+  # 把 agent-kit 的规则块、hooks、skills 合进 Trellis 生成的文件；copier update 后也会重跑
+  - command: "python3 scripts/sync-agent-config"
+    when: "{{ use_trellis }}"
 
 project_name:
   type: str
@@ -47,6 +62,35 @@ owners:
   help: 规则和共享契约的负责人（GitHub 用户名或团队，空格分隔，如 @alice @org/core）
   default: ""
   when: "{{ team_mode }}"
+
+use_trellis:
+  type: bool
+  help: 用 Trellis 管任务和规划（PRD、设计、实现/检查子 agent、工作日志），agent-kit 管检查、门禁和复盘
+  default: true
+
+trellis_platforms:
+  type: str
+  help: Trellis 要配置的 agent 平台（trellis init 的参数，例如 --claude --codex --dsh）
+  default: "--claude --codex"
+  when: "{{ use_trellis }}"
+
+trellis_version:
+  type: str
+  help: 固定的 Trellis 版本（升级前先在示例项目上跑 tests/selftest.sh）
+  default: "0.6.17"
+  when: false
+
+kb:
+  type: str
+  help: 项目知识目录（自动计算）
+  default: "{{ '.trellis/spec/project' if use_trellis else 'docs' }}"
+  when: false
+
+ruff_exclude:
+  type: str
+  help: ruff 不检查的目录（Trellis 自带的脚本和 hooks 由 Trellis 维护，不按本项目规范检查）
+  default: "{{ '--extend-exclude .trellis,.claude,.codex,.agents ' if use_trellis else '' }}"
+  when: false
 
 default_branch:
   type: str

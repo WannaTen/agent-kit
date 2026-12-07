@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""把 agent-kit 合进 Trellis 生成的文件。可重复运行。
+
+Trellis 和 agent-kit 各自拥有一部分文件，有三处需要合并：
+  1. AGENTS.md：Trellis 的 TRELLIS 块 + agent-kit 的 AGENT-KIT 块（来源 .agent-kit/AGENTS.kit.md）
+     + 末尾项目自己的说明。只替换 AGENT-KIT 块，其余原样保留。
+  2. .claude/settings.json：保留 Trellis 的 hooks，加上 agent-kit 的 Stop hook 和
+     trellis-check 子 agent 结束时的 SubagentStop hook（都跑 .claude/hooks/stop-check.sh）。
+  3. skills：agent-kit 的 skills 放在 .agents/skills/（Codex 等读），复制一份到 .claude/skills/。
+
+用法：scripts/sync-agent-config           # 修复
+      scripts/sync-agent-config --check   # 只检查，不一致时退出码 1（doctor 用）
+"""
+import filecmp
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+KIT_SKILLS = ["verify", "ship", "retro", "gc"]
+HOOK_CMD = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/stop-check.sh'
+KIT_HOOKS = {
+    "Stop": {"hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 300}]},
+    "SubagentStop": {"matcher": "trellis-check", "hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 300}]},
+}
+START, END = "<!-- AGENT-KIT:START -->", "<!-- AGENT-KIT:END -->"
+NOTES = """
+## 本项目特有的注意事项
+
+<!-- 写 agent 从代码里看不出来、又容易踩的事实（测试数据怎么重置、哪些目录是生成的、哪些接口必须兼容……）。
+这一节不属于 Trellis 块也不属于 AGENT-KIT 块，两边升级都不会覆盖。 -->
+"""
+
+root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
+check_only = "--check" in sys.argv
+problems: list[str] = []
+
+
+def agents_md() -> None:
+    kit = (root / ".agent-kit/AGENTS.kit.md").read_text().strip() + "\n"
+    path = root / "AGENTS.md"
+    cur = path.read_text() if path.exists() else ""
+    if START in cur and END in cur:
+        new = re.sub(re.escape(START) + r".*?" + re.escape(END) + r"\n?", lambda _: kit, cur, count=1, flags=re.S)
+    elif "<!-- TRELLIS:END -->" in cur:
+        new = cur.replace("<!-- TRELLIS:END -->", "<!-- TRELLIS:END -->\n\n" + kit.rstrip("\n"), 1)
+    else:
+        new = kit + ("\n" + cur if cur.strip() else "")
+    if "## 本项目特有的注意事项" not in new:
+        new = new.rstrip("\n") + "\n" + NOTES
+    if "<!-- TRELLIS:START -->" not in new:
+        problems.append("AGENTS.md 里没有 Trellis 块（先运行 trellis init 或 trellis update）")
+    if new != cur:
+        problems.append("AGENTS.md 的 AGENT-KIT 块和 .agent-kit/AGENTS.kit.md 不一致")
+        if not check_only:
+            path.write_text(new)
+
+
+def settings() -> None:
+    path = root / ".claude/settings.json"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    hooks = data.setdefault("hooks", {})
+    if "SessionStart" not in hooks:
+        problems.append(".claude/settings.json 里没有 Trellis 的 SessionStart hook（trellis update 可以恢复）")
+    changed = False
+    for event, entry in KIT_HOOKS.items():
+        entries = hooks.setdefault(event, [])
+        if not any(HOOK_CMD == h.get("command") for e in entries for h in e.get("hooks", [])):
+            problems.append(f".claude/settings.json 缺少 agent-kit 的 {event} hook")
+            entries.append(entry)
+            changed = True
+    if changed and not check_only:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def skills() -> None:
+    claude = root / ".claude/skills"
+    if claude.is_symlink():
+        problems.append(".claude/skills 是符号链接；Trellis 模式下 .claude/skills 和 .agents/skills 内容不同，应是普通目录")
+        if not check_only:
+            claude.unlink()
+    for name in KIT_SKILLS:
+        src, dst = root / ".agents/skills" / name, claude / name
+        if not src.is_dir():
+            problems.append(f"缺少 .agents/skills/{name}")
+            continue
+        same = dst.is_dir() and not filecmp.dircmp(src, dst).diff_files and set(p.name for p in src.iterdir()) == set(p.name for p in dst.iterdir())
+        if not same:
+            problems.append(f".claude/skills/{name} 和 .agents/skills/{name} 不一致")
+            if not check_only:
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(src, dst)
+
+
+agents_md()
+settings()
+skills()
+if check_only:
+    for p in problems:
+        print(f"  ✗ {p}（运行 scripts/sync-agent-config 修复）", file=sys.stderr)
+    sys.exit(1 if problems else 0)
+for p in problems:
+    print(f"  已修复：{p}")
+print("sync-agent-config: 完成")

@@ -7,6 +7,11 @@
 set -uo pipefail
 input=$(cat)
 cd "$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# 每次触发记一行，方便确认 hook 真的在跑：.git/agent-kit-hooks.log
+event=$(grep -oE '"hook_event_name" *: *"[A-Za-z]+"' <<<"$input" | grep -oE '[A-Za-z]+"$' | tr -d '"')
+agent=$(grep -oE '"agent_type" *: *"[^"]+"' <<<"$input" | sed 's/.*: *"//; s/"$//')
+log="$(git rev-parse --git-dir)/agent-kit-hooks.log"
+trap 'echo "$(date "+%F %T") ${event:-?}${agent:+($agent)} exit=$?" >> "$log"' EXIT
 grep -qE '"stop_hook_active" *: *true' <<<"$input" && exit 0
 
 state="$(git rev-parse --git-dir)/agent-kit-last-check"
