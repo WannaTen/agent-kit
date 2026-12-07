@@ -1,0 +1,17 @@
+---
+name: ship
+description: 把完成的改动提交成 PR 时使用：同步主干、全量验证、风险判断、写 PR 描述。用户说"提 PR""发出去""合进去"时加载。
+---
+
+# 提交 PR
+
+1. **同步主干**：`git fetch origin && git rebase origin/{{ default_branch }}`。有冲突就解决后重跑检查。
+2. **全量验证**：先按 `verify` skill 验证。rebase 之后必须重新跑 `scripts/verify`，旧的通过结果作废。
+3. **风险判断**：跑 `scripts/risk`。
+   - 高风险（改了判定规则、共享契约、持久数据，或测试被削弱）：在 PR 描述里单独说明为什么必须这样改、怎么验证的。
+   - 测试被削弱：确认是有意改变旧行为。不是的话，恢复测试、修实现。
+   - 改动太大：考虑拆成几个能独立验收、独立回退的 PR。
+4. **自查 diff**：`git diff origin/{{ default_branch }}...HEAD`。检查有没有调试代码、无关改动、硬编码、本应写进 `docs/architecture.md` 或 `docs/decisions/` 的内容。
+5. **开 PR**：`gh pr create`，描述按 `.github/pull_request_template.md` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
+6. **等 CI**：`gh pr checks --watch`。CI 红了就修，不要说"跟我的改动无关"，除非你确认主干最新版本上也是红的，并且已经报告。
+7. **评审意见**：每条要么修，要么回复为什么不修。评审和修复最多来回 3 轮，还没收敛就交给人。

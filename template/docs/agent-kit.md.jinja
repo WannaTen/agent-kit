@@ -1,0 +1,79 @@
+# 这个项目怎么和 agent 协作
+
+本项目用 agent-kit 初始化。核心思路：**机器能判断的全交给机器判断，每次出错都变成一条新的自动检查。** 人的时间用在方向、取舍和高风险改动上，不逐行审 agent 的代码。
+
+不管是一个人驱动多个 agent，还是多人各自驱动 agent，对仓库来说都是"多个没有共享记忆的 agent 并行改同一份代码"。所以规则只放在仓库里，判定只在 `scripts/` 和 CI。
+
+## 各部分分工
+
+| 层 | 文件 | 作用 |
+|---|---|---|
+| 入口 | `AGENTS.md`（`CLAUDE.md` 导入它） | 所有 agent 的目录，≤100 行 |
+| 知识 | `docs/architecture.md`、`docs/code-standards.md`、`docs/decisions/`、`LESSONS.md` | 写下来的才算数，对话里的不算 |
+| 判定 | `scripts/check`（快）、`scripts/verify`（全量）、`scripts/smoke`、`scripts/risk`、`scripts/doctor` | 本地和 CI 用同一套命令 |
+| 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 让错误早点暴露；不是最终判定 |
+| 最终判定 | `.github/workflows/ci.yml` + 分支保护 | 只有 CI 绿的能进主干 |
+| 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start → verify → ship；retro、gc、decision |
+| 自我修正 | `retro`（每天）、`gc`（每周）、`scripts/ralph` | 教训升级成检查；有上限的自动迭代 |
+
+## 初始化验收（新项目必做）
+
+- [ ] `scripts/setup` 能在干净 checkout 上跑通
+- [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（默认命令按 {{ stack }} 生成，按需调整）
+- [ ] `scripts/smoke` 从真实入口走通一条核心用户路径；**故意改坏核心逻辑，smoke 会失败**
+- [ ] `docs/architecture.md` 写了模块、依赖方向、数据归属、对外契约
+- [ ] `.agent-kit/risk-paths` 按本项目调整了高风险路径
+- [ ] 推到 GitHub，打开分支保护：`{{ default_branch }}` 必须通过 `verify` 和 `risk` 两个检查{% if team_mode %}，开启 "Require review from Code Owners"{% endif %}
+- [ ] 提一个故意失败的 PR（比如删掉一条断言），确认 CI 会拦下
+- [ ] 开一个全新的 agent 会话（最好换一个 CLI），只给它仓库，看它能不能自己跑通 `scripts/verify`
+- [ ] `scripts/doctor --strict` 通过
+{%- if team_mode %}
+- [ ] `.github/CODEOWNERS` 填好了负责人
+- [ ] 两个人各开一个 agent 做一次演练：两个各自绿、合起来坏的 PR，确认合并前重跑（或合并队列）能拦下
+{%- endif %}
+
+## 日常：一个任务怎么走
+
+1. **task-start**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree，写下验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
+2. **写代码**：每次改完跑 `scripts/check`。Claude Code 的 Stop hook 会在 check 不过时拦住 agent，其他 agent 在 pre-push 时被拦。
+3. **verify**：跑 `scripts/verify`，实际走一遍用户路径，给出带 commit SHA 的证据。
+4. **ship**：rebase 主干、重跑 verify、跑 `scripts/risk`、开 PR。
+5. **评审**：让另一个 agent 审（最好换一个模型，比如 Claude 写、Codex 审），对照任务和 `docs/code-standards.md`。来回最多 3 轮。
+6. **合并**：按 `scripts/risk` 给出的等级——
+
+| 风险 | 合并条件 |
+|---|---|
+| 低 | CI 绿 + agent 评审无阻塞问题 |
+| 中 | 同上{% if team_mode %} + 一位同事批准（看设计和取舍，不逐行读）{% endif %} |
+| 高（判定规则、共享契约、持久数据、测试被削弱） | 同上 + {% if team_mode %}CODEOWNERS 所有者批准{% else %}你本人确认{% endif %}；测试被削弱还需要 `allow-test-weakening` 标签 |
+
+**并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先用 `decision` 记录方案、单独合一个"接口 + 兼容测试"的小 PR，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（PR 多了就开 GitHub 合并队列，`ci.yml` 已经监听 `merge_group`）。
+
+## 自我修正回路
+
+- **每天 retro**：复盘返工和红灯，写 LESSONS.md；同一教训出现在 3 个不同日期，就升级成规范或自动检查。
+- **每周 gc**：清理重复、死代码、违规写法、文档漂移。
+- 怎么定时触发见 `loops/README.md`。
+{%- if team_mode %}
+- 指定一位 **harness 负责人**（可轮值），负责看 retro 的升级提议、维护检查和 skills。这件事没人负责，回路就会停。
+{%- endif %}
+
+## 自动迭代（Ralph loop）
+
+满足三点的任务才开：**验收全自动、失败能复现、出错能回退**。
+
+```sh
+scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60
+```
+
+每轮新会话，只做一小步并提交；由 `scripts/verify` 判定是否完成；连续两轮同样失败或没有进展就停。必须在独立 worktree 里跑。
+
+## 升级这套流程
+
+本项目由 Copier 模板生成，答案记录在 `.agent-kit/copier-answers.yml`。模板改进后：
+
+```sh
+copier update -a .agent-kit/copier-answers.yml --trust
+```
+
+升级以 PR 的形式提交（改了判定规则，是高风险改动）。项目自己改过的部分会以冲突的形式出现，逐个确认。

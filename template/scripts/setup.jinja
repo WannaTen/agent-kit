@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# 新 checkout / 新 worktree 的初始化。可重复运行。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+git config core.hooksPath .githooks
+{% if stack == "python" %}
+if [ -f pyproject.toml ]; then
+  uv sync --all-groups
+else
+  echo "还没有 pyproject.toml。新项目先运行：uv init && uv add --dev pytest" >&2
+fi
+{%- elif stack == "node" %}
+if [ -f package-lock.json ]; then
+  npm ci
+elif [ -f package.json ]; then
+  npm install
+else
+  echo "还没有 package.json。新项目先运行：npm init -y" >&2
+fi
+{%- else %}
+# TODO: 在这里写安装依赖的命令
+{%- endif %}
+
+echo "setup 完成"

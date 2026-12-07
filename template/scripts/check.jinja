@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# 快检查：每次改完都跑。目标是几十秒内给出反馈。
+# 全量的、慢的检查放在 scripts/verify 和 CI。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+step() { echo "==> $*"; }
+
+step "harness 自检"
+scripts/doctor
+{% if stack == "python" %}
+step "ruff lint"
+uvx ruff check .
+step "ruff format --check"
+uvx ruff format --check .
+step "pytest（遇到第一个失败就停）"
+uv run pytest -q -x
+{%- elif stack == "node" %}
+step "lint"
+npm run lint --if-present
+step "typecheck"
+npm run typecheck --if-present
+step "test"
+npm test --silent
+{%- else %}
+echo "TODO: 在 scripts/check 里写快检查命令（lint、类型、快速测试）" >&2
+exit 1
+{%- endif %}
+
+echo "check 通过 @ $(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo ' + 未提交改动')"

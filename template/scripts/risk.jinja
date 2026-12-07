@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# 判断当前改动的风险等级，并检查是否削弱了已有测试。
+#
+# 用法：scripts/risk [--base <ref>] [--enforce]
+#   --base     对比的基线，默认 origin/{{ default_branch }}（不存在则用 {{ default_branch }}）
+#   --enforce  CI 用：发现削弱测试且 PR 没有 allow-test-weakening 标签时失败
+#              标签从环境变量 PR_LABELS 读（逗号分隔）
+#
+# 风险规则在 .agent-kit/risk-paths。CI 运行的是基线分支上的这个脚本和规则文件，
+# PR 改不了评判它自己的规则。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+base=""; enforce=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) base="$2"; shift 2 ;;
+    --enforce) enforce=1; shift ;;
+    *) echo "未知参数 $1" >&2; exit 2 ;;
+  esac
+done
+if [ -z "$base" ]; then
+  if git rev-parse -q --verify origin/{{ default_branch }} >/dev/null; then base=origin/{{ default_branch }}; else base={{ default_branch }}; fi
+fi
+mb=$(git merge-base "$base" HEAD)
+rules=${AGENT_KIT_RISK_RULES:-.agent-kit/risk-paths}
+
+level=0   # 0 low, 1 medium, 2 high
+reasons=()
+bump() { [ "$1" -gt "$level" ] && level=$1; reasons+=("$2"); }
+
+is_test() {
+  case "$1" in
+    tests/*|test/*|*/tests/*|*/test/*|*/__tests__/*|*_test.*|*/test_*.py|test_*.py|*.test.*|*.spec.*) return 0 ;;
+    scripts/smoke) return 0 ;;   # smoke 也是测试：加检查是正常的，删检查算削弱
+  esac
+  return 1
+}
+
+# 对比基线和当前工作区（含未提交改动），CI 上工作区是干净的
+mapfile -t changes < <(git diff --name-status --no-renames "$mb")
+[ ${#changes[@]} -eq 0 ] && { echo "风险：无改动"; exit 0; }
+
+# 1. 按路径规则
+for line in "${changes[@]}"; do
+  f=${line#*$'\t'}
+  [ -f "$rules" ] || break
+  while read -r lv glob; do
+    case "$lv" in ''|'#'*) continue ;; esac
+    # shellcheck disable=SC2053
+    if [[ "$f" == $glob ]]; then
+      case "$lv" in
+        high) bump 2 "高风险路径：$f（规则 $glob）" ;;
+        medium) bump 1 "中风险路径：$f（规则 $glob）" ;;
+      esac
+      break
+    fi
+  done < "$rules"
+done
+
+# 2. 测试被削弱：删测试文件、断言净减少、新增 skip
+weak=()
+assert_re='assert|expect\(|should|grep -q|\.to(Be|Equal|Throw|Match)|assertEqual|assertTrue|require\.|t\.(Error|Fatal)'
+skip_re='pytest\.mark\.(skip|xfail)|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\(|t\.Skip\('
+for line in "${changes[@]}"; do
+  st=${line%%$'\t'*}; f=${line#*$'\t'}
+  is_test "$f" || continue
+  if [ "$st" = D ]; then weak+=("删除了测试文件 $f"); continue; fi
+  d=$(git diff -U0 "$mb" -- "$f")
+  rm_a=$(grep -E '^-[^-]' <<<"$d" | grep -cE "$assert_re" || true)
+  add_a=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$assert_re" || true)
+  add_s=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$skip_re" || true)
+  [ "$rm_a" -gt "$add_a" ] && weak+=("$f 的断言净减少 $((rm_a-add_a)) 条（删 $rm_a，增 $add_a）")
+  [ "$add_s" -gt 0 ] && weak+=("$f 新增了 $add_s 处 skip/only")
+done
+for w in "${weak[@]}"; do bump 2 "测试被削弱：$w"; done
+
+# 3. 改动规模
+size=$(git diff --numstat "$mb" | awk '{a+=$1; d+=$2} END {print a+d+0}')
+[ "$size" -gt 400 ] && bump 1 "改动 $size 行，超过 400 行，考虑拆成可以独立验收的小 PR"
+
+# 4. 动了代码却没动测试
+code_changed=0; test_changed=0
+for line in "${changes[@]}"; do
+  f=${line#*$'\t'}
+  if is_test "$f"; then test_changed=1
+  else case "$f" in *.py|*.ts|*.tsx|*.js|*.jsx|*.go|*.rs|*.java|*.kt|*.swift|*.rb) code_changed=1 ;; esac
+  fi
+done
+[ $code_changed = 1 ] && [ $test_changed = 0 ] && bump 1 "改了代码但没有改任何测试，说明原因或补测试"
+
+names=(低 中 高)
+{
+  echo "### 改动风险：${names[$level]}"
+  echo
+  echo "基线 \`$base\`（merge-base \`${mb:0:12}\`），共 ${#changes[@]} 个文件，$size 行。"
+  for r in "${reasons[@]}"; do echo "- $r"; done
+  echo
+  case $level in
+    0) echo "合并条件：CI 通过 + agent 评审无阻塞问题。" ;;
+    1) echo "合并条件：CI 通过 + agent 评审无阻塞问题{% if team_mode %} + 一位同事批准（看设计和取舍，不必逐行读）{% endif %}。" ;;
+    2) echo "合并条件：CI 通过 + agent 评审无阻塞问题{% if team_mode %} + CODEOWNERS 所有者批准{% else %} + 你本人确认过这些高风险点{% endif %}。PR 里要写清楚为什么必须这样改、用什么验证过。" ;;
+  esac
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+if [ $enforce = 1 ] && [ ${#weak[@]} -gt 0 ]; then
+  if [[ ",${PR_LABELS:-}," == *",allow-test-weakening,"* ]]; then
+    echo "已有 allow-test-weakening 标签，放行。"
+  else
+    echo >&2
+    echo "检测到测试被削弱。若确实要改变旧行为：在 PR 里写明理由，由{% if team_mode %}所有者{% else %}你本人{% endif %}确认后加上 allow-test-weakening 标签。" >&2
+    exit 1
+  fi
+fi

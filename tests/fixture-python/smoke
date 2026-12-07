@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Smoke：从真实 CLI 入口走一遍"添加 → 列出"，以及空内容的失败路径。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+db="$tmp/db.json"
+
+out=$(uv run todo --db "$db" add "买牛奶")
+grep -q "已添加：买牛奶" <<<"$out" || { echo "add 输出不对：$out" >&2; exit 1; }
+uv run todo --db "$db" add "写周报" >/dev/null
+list=$(uv run todo --db "$db" list)
+grep -q "1. \[ \] 买牛奶" <<<"$list" || { echo "list 缺少第一项：$list" >&2; exit 1; }
+grep -q "2. \[ \] 写周报" <<<"$list" || { echo "list 缺少第二项：$list" >&2; exit 1; }
+
+if uv run todo --db "$db" add "   " 2>"$tmp/err"; then echo "空内容应该失败" >&2; exit 1; fi
+grep -q "不能为空" "$tmp/err" || { echo "空内容的错误提示不对" >&2; exit 1; }
+echo "smoke 通过"

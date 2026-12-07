@@ -1,0 +1,11 @@
+# agent-kit
+.agent-kit/ralph/*.log
+{%- if stack == "python" %}
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+{%- elif stack == "node" %}
+node_modules/
+dist/
+{%- endif %}

@@ -1,0 +1,54 @@
+_subdirectory: template
+_templates_suffix: .jinja
+_preserve_symlinks: true
+_envops:
+  # bash 里的 ${#array[@]} 会被当成 Jinja 注释开头，换掉注释定界符
+  comment_start_string: "[#"
+  comment_end_string: "#]"
+  keep_trailing_newline: true
+_answers_file: .agent-kit/copier-answers.yml
+_message_after_copy: |
+  已装好 agent-kit。接下来：
+    1. cd {{ _copier_conf.dst_path }} && scripts/setup
+    2. 编辑 scripts/smoke，让它从真实入口跑通一条核心用户路径
+    3. 补 docs/architecture.md
+    4. scripts/doctor --strict && scripts/verify
+  完整的初始化清单见 docs/agent-kit.md 的「初始化验收」。
+_tasks:
+  - command: "chmod +x scripts/* .githooks/* .claude/hooks/*.sh 2>/dev/null || true"
+  - command: "mkdir -p .claude && [ -e .claude/skills ] || ln -s ../.agents/skills .claude/skills"
+
+project_name:
+  type: str
+  help: 项目名
+  default: "{{ _copier_conf.dst_path | basename }}"
+
+project_description:
+  type: str
+  help: 一句话说明这个项目是什么、给谁用
+  default: "TODO: 一句话说明项目"
+
+stack:
+  type: str
+  help: 技术栈（决定默认的检查命令和 CI 环境）
+  choices:
+    Python (uv): python
+    Node / TypeScript (npm): node
+    其他（自己填命令）: other
+  default: python
+
+team_mode:
+  type: bool
+  help: 是否有多人开发（会加 CODEOWNERS、规则所有者、任务认领约定）
+  default: false
+
+owners:
+  type: str
+  help: 规则和共享契约的负责人（GitHub 用户名或团队，空格分隔，如 @alice @org/core）
+  default: ""
+  when: "{{ team_mode }}"
+
+default_branch:
+  type: str
+  help: 主干分支名
+  default: main

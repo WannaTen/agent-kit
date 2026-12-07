@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# 全量验证：宣布完成前、开 PR 前跑；CI 也只跑这一个入口。
+# 本地和 CI 用同一个命令，结果才可比。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+step() { echo; echo "==> $*"; }
+started=$(date +%s)
+
+step "harness 自检（严格模式）"
+scripts/doctor --strict
+{% if stack == "python" %}
+step "ruff lint + format"
+uvx ruff check .
+uvx ruff format --check .
+step "全部测试"
+uv run pytest -q
+{%- elif stack == "node" %}
+step "lint + typecheck"
+npm run lint --if-present
+npm run typecheck --if-present
+step "build"
+npm run build --if-present
+step "全部测试"
+npm test --silent
+{%- else %}
+step "TODO: 构建和全部测试"
+echo "在 scripts/verify 里写构建和全量测试命令" >&2
+exit 1
+{%- endif %}
+
+step "smoke：从真实入口走核心用户路径"
+scripts/smoke
+
+dirty=""
+git diff --quiet HEAD || dirty="（含未提交改动）"
+echo
+echo "verify 通过 @ $(git rev-parse HEAD)${dirty}，用时 $(( $(date +%s) - started ))s"

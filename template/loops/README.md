@@ -1,0 +1,32 @@
+# 定时 loop
+
+三个常用 loop。都通过 skill 执行，产出 PR 或报告，走和人一样的 CI。
+
+| loop | 频率 | 做什么 |
+|---|---|---|
+| retro | 每天一次 | 复盘返工和红灯，写 LESSONS.md，升级重复教训 |
+| gc | 每周一次 | 清理重复、死代码、违规写法、文档漂移 |
+| triage（可选） | 每几小时 | 看新 issue：分类、复现、能修的开修复 PR，不能修的补充复现信息 |
+
+## 怎么触发
+
+在专门给 loop 用的 worktree 里跑（不要和手工开发共用 checkout）：
+
+```sh
+git worktree add ../<项目>-loops origin/main
+```
+
+**Claude Code 交互会话**（开着就一直跑）：
+
+```
+/loop 24h 使用 retro skill 复盘自上次以来的改动
+```
+
+**无人值守**（cron、Paseo 定时任务、GitHub Actions schedule 都可以），每次是一个新会话：
+
+```sh
+claude -p "使用 retro skill 复盘自上次以来的改动，升级以 PR 形式提交" --permission-mode acceptEdits
+codex exec --full-auto "按 .agents/skills/gc/SKILL.md 做一次清理，每类问题一个 PR"
+```
+
+无人值守的 loop 开出的 PR，和人开的一样走 `scripts/risk` 和 CI。多人项目里要给每个 loop 指定一位负责人，处理它开出的 PR。

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Smoke：从用户真正使用的入口（CLI / HTTP / 页面）走一遍最核心的路径，
+# 断言用户能看到的结果，而不是内部函数的返回值。
+#
+# 要求：
+#   - 从干净状态开始（临时目录、临时数据库、随机端口），跑完清理。
+#   - 断言具体结果：输出内容、HTTP 状态和响应体、文件或数据库里的状态。
+#   - 写完后故意改坏一处核心逻辑，确认这里会失败，再改回来。
+#
+# 例子（CLI）：
+#   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+#   out=$(uv run mycli add "买牛奶" --db "$tmp/db.json")
+#   grep -q "已添加" <<<"$out"
+#   uv run mycli list --db "$tmp/db.json" | grep -q "买牛奶"
+#
+# 例子（HTTP 服务）：
+#   起服务到随机端口，curl 关键接口，检查状态码和响应体，最后 kill 掉。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+# AGENT_KIT_SMOKE_TODO —— 写好真实的 smoke 后删除本行和下面两行
+echo "scripts/smoke 还没写：请让它从真实入口跑通一条核心用户路径" >&2
+exit 1

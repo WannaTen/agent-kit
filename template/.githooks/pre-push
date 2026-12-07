@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# push 前跑快检查。所有 agent 和人都会经过这里，不依赖某个 CLI 的 hook。
+# 紧急情况可以 git push --no-verify，但 CI 仍然会拦。
+exec scripts/check

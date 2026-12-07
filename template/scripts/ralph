@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# 有上限的 Ralph loop：每轮用干净上下文让 agent 推进同一个任务，
+# 由 scripts/verify（而不是 agent 自己说）判断是否完成。
+#
+# 用法：scripts/ralph <任务文件> [--agent claude|codex] [--rounds N] [--minutes M]
+#
+# 只在满足这三点的任务上用：验收全自动、失败能复现、出错能回退。
+# 必须在独立 worktree 里跑，不要在别人（或别的会话）正在用的 checkout 里跑。
+#
+# 每轮：
+#   1. 启动一个新的 agent 会话，输入 = 任务文件 + 进度文件 + 上一轮 verify 的失败输出
+#   2. agent 做一小步、提交、更新进度文件（.agent-kit/ralph/<任务名>.progress.md）
+#   3. 跑 scripts/verify；通过且进度文件写了 STATUS: complete 才结束
+# 停止条件：完成 / 轮数用完 / 超时 / 连续 2 轮没有新提交 / 连续 2 轮同样的失败 / agent 写 STATUS: blocked
+#
+# 自定义 agent 命令：设置 RALPH_AGENT_CMD，提示词通过 stdin 传入。
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+task=""; agent=claude; rounds=3; minutes=30
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent) agent="$2"; shift 2 ;;
+    --rounds) rounds="$2"; shift 2 ;;
+    --minutes) minutes="$2"; shift 2 ;;
+    -*) echo "未知参数 $1" >&2; exit 2 ;;
+    *) task="$1"; shift ;;
+  esac
+done
+[ -f "$task" ] || { echo "用法：scripts/ralph <任务文件> [--agent claude|codex] [--rounds N] [--minutes M]" >&2; exit 2; }
+
+if [ -n "${RALPH_AGENT_CMD:-}" ]; then
+  cmd=$RALPH_AGENT_CMD
+else
+  case "$agent" in
+    claude) cmd='claude -p --permission-mode acceptEdits --allowedTools "Bash(scripts/*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"' ;;
+    codex)  cmd='codex exec --full-auto -' ;;
+    *) echo "不支持的 agent：$agent（可设置 RALPH_AGENT_CMD）" >&2; exit 2 ;;
+  esac
+fi
+
+if ! git diff --quiet HEAD; then
+  echo "工作区有未提交改动，先提交或清理再开 loop" >&2; exit 2
+fi
+
+name=$(basename "$task"); name=${name%.*}
+dir=.agent-kit/ralph; mkdir -p "$dir"
+progress=$dir/$name.progress.md
+log=$dir/$name.log
+[ -f "$progress" ] || printf '# %s 进度\n\nSTATUS: continue\n\n## 已完成\n\n## 下一步\n\n## 遇到的问题\n' "$name" > "$progress"
+
+deadline=$(( $(date +%s) + minutes*60 ))
+last_fail=""; same_fail=0; no_commit=0; verify_out=""
+for i in $(seq 1 "$rounds"); do
+  [ "$(date +%s)" -ge "$deadline" ] && { echo "超时（$minutes 分钟），停止"; exit 3; }
+  before=$(git rev-parse HEAD)
+  echo "=== 第 $i/$rounds 轮 @ ${before:0:12} ===" | tee -a "$log"
+
+  prompt=$(cat <<PROMPT
+你在一个有上限的自动循环里（第 $i/$rounds 轮），每轮都是新会话，你只能通过下面的文件和 git 历史了解之前的进展。
+先读 AGENTS.md。
+
+## 任务（不要修改这个目标）
+$(cat "$task")
+
+## 进度文件：$progress
+$(cat "$progress")
+
+## 上一轮 scripts/verify 的结果
+${verify_out:-（这是第一轮，还没跑过）}
+
+## 这一轮要做的
+1. 只做一小步：解决上面最重要的一个问题，或推进进度文件里的"下一步"。
+2. 跑 scripts/check，通过后 git commit（提交说明写清这一步做了什么、跑了什么）。
+3. 更新进度文件：已完成、下一步、遇到的问题，并在 STATUS 行写 continue / complete / blocked。
+   - 只有你认为任务的所有验收条件都满足时才写 complete。是否真的完成由外层的 scripts/verify 判定。
+   - 同一个问题已经试了两次还解决不了，写 blocked 并说明原因。
+4. 不要删除或放宽已有测试来让检查变绿。
+PROMPT
+)
+  printf '%s\n' "$prompt" | bash -c "$cmd" >>"$log" 2>&1
+  agent_rc=$?
+  [ $agent_rc -ne 0 ] && echo "agent 退出码 $agent_rc（见 $log）" | tee -a "$log"
+  git add "$progress" 2>/dev/null; git diff --cached --quiet || git commit -qm "ralph: 更新 $name 进度（第 $i 轮）"
+
+  if [ "$(git rev-parse HEAD)" = "$before" ]; then no_commit=$((no_commit+1)); else no_commit=0; fi
+
+  verify_out=$(scripts/verify 2>&1); vrc=$?
+  verify_out=$(tail -40 <<<"$verify_out")
+  status=$(grep -m1 -oE 'STATUS: *(continue|complete|blocked)' "$progress" | awk '{print $2}')
+  echo "verify 退出码 $vrc，进度 STATUS=$status" | tee -a "$log"
+
+  if [ $vrc -eq 0 ] && [ "$status" = complete ]; then echo "完成：verify 通过，agent 报告 complete"; exit 0; fi
+  [ "$status" = blocked ] && { echo "agent 报告 blocked，见 $progress"; exit 4; }
+  [ $no_commit -ge 2 ] && { echo "连续 2 轮没有新提交，停止"; exit 4; }
+  if [ $vrc -ne 0 ]; then
+    sig=$(grep -E 'FAIL|Error|error|✗|failed' <<<"$verify_out" | head -5 | md5sum | cut -c1-8)
+    if [ "$sig" = "$last_fail" ]; then same_fail=$((same_fail+1)); else same_fail=0; fi
+    last_fail=$sig
+    [ $same_fail -ge 1 ] && { echo "连续 2 轮同样的失败，停止。需要换复现方式、补上下文或改验收，而不是继续重跑"; exit 4; }
+  fi
+done
+echo "轮数用完（$rounds），未完成。进度见 $progress，日志见 $log"
+exit 3

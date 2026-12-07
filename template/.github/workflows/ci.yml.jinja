@@ -1,0 +1,56 @@
+# 唯一的最终判定。本地 scripts/verify 和这里跑的是同一个入口。
+# 分支保护里把 verify 和 risk 设为必需检查。
+name: ci
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [{{ default_branch }}]
+  merge_group:   # 开启合并队列后，在"主干 + 排在前面的 PR + 本 PR"的组合上重跑
+
+concurrency:
+{% raw %}  group: ci-${{ github.event.pull_request.number || github.ref }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+{%- if stack == "python" %}
+      - uses: astral-sh/setup-uv@v6
+{%- elif stack == "node" %}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+{%- else %}
+      # TODO: 安装语言环境
+{%- endif %}
+      - run: scripts/setup
+      - run: scripts/verify
+
+  risk:
+    # 用基线分支上的 scripts/risk 和规则文件来评判 PR，PR 改不了评判它自己的规则
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 用基线版本的规则评估风险
+        env:
+{% raw %}          BASE: origin/${{ github.base_ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}{% endraw %}
+        run: |
+          if git show "$BASE:scripts/risk" > "$RUNNER_TEMP/risk" 2>/dev/null; then
+            git show "$BASE:.agent-kit/risk-paths" > "$RUNNER_TEMP/risk-paths" 2>/dev/null || : > "$RUNNER_TEMP/risk-paths"
+            export AGENT_KIT_RISK_RULES="$RUNNER_TEMP/risk-paths"
+          else
+            echo "基线上还没有 scripts/risk（第一次引入），使用 PR 中的版本"
+            cp scripts/risk "$RUNNER_TEMP/risk"
+          fi
+          chmod +x "$RUNNER_TEMP/risk"
+          "$RUNNER_TEMP/risk" --base "$BASE" --enforce

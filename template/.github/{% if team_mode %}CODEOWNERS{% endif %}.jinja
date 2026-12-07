@@ -1,0 +1,19 @@
+# 规则和共享契约的负责人。分支保护开启 "Require review from Code Owners" 后，
+# 改这些路径的 PR 必须由对应负责人批准。
+# 按项目补充共享契约路径（公共 API、schema、迁移等）。
+{%- set o = owners if owners else "@AGENT_KIT_TODO" %}
+
+# 判定规则本身（scripts/doctor 会检查这几行存在）
+/AGENTS.md {{ o }}
+/CLAUDE.md {{ o }}
+/docs/code-standards.md {{ o }}
+/scripts/ {{ o }}
+/.github/ {{ o }}
+/.agent-kit/ {{ o }}
+/.githooks/ {{ o }}
+/.claude/ {{ o }}
+/.agents/ {{ o }}
+
+# 共享契约（按项目修改）
+/docs/architecture.md {{ o }}
+/docs/decisions/ {{ o }}

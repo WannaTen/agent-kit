@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# 检查 agent 协作配置本身是否完整。这套配置也是代码，也会坏：
+# 有人删了 skill、AGENTS.md 越写越长、链接指向不存在的文件……
+#
+# 用法：scripts/doctor            # 普通模式：未完成的初始化项只警告
+#       scripts/doctor --strict   # 严格模式（verify / CI）：未完成项也算失败
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+strict=0
+[ "${1:-}" = "--strict" ] && strict=1
+fails=0; warns=0
+fail() { echo "  ✗ $*" >&2; fails=$((fails+1)); }
+warn() { if [ $strict = 1 ]; then fail "$*"; else echo "  ! $*" >&2; warns=$((warns+1)); fi; }
+
+max_lines=${AGENT_KIT_AGENTS_MAX_LINES:-100}
+
+# 1. 入口文件
+if [ ! -f AGENTS.md ]; then
+  fail "缺少 AGENTS.md"
+else
+  n=$(wc -l < AGENTS.md)
+  [ "$n" -le "$max_lines" ] || fail "AGENTS.md 有 $n 行，超过 $max_lines 行。把细节移到 docs/，这里只留目录"
+  # AGENTS.md 里用反引号引用的仓库路径必须存在
+  grep -oE '`(docs|scripts|\.agents|\.github|loops)/[^` ]*`' AGENTS.md | tr -d '`' | sort -u | while read -r p; do
+    [ -e "${p%/}" ] || echo "  ✗ AGENTS.md 引用的 $p 不存在"
+  done | { grep . >&2 && exit 1 || exit 0; } || fails=$((fails+1))
+fi
+grep -q '^@AGENTS.md' CLAUDE.md 2>/dev/null || fail "CLAUDE.md 应当只导入 AGENTS.md（内容为 @AGENTS.md），避免两份规则分叉"
+
+# 2. 知识文件
+for f in docs/architecture.md docs/code-standards.md LESSONS.md docs/agent-kit.md; do
+  [ -f "$f" ] || fail "缺少 $f"
+done
+grep -q 'AGENT_KIT_TODO' docs/architecture.md 2>/dev/null && warn "docs/architecture.md 还是模板内容，请写入实际的模块和依赖方向"
+
+# 3. skills：.agents/skills 是唯一来源，.claude/skills 链接过去
+[ -d .agents/skills ] || fail "缺少 .agents/skills/"
+if [ -L .claude/skills ]; then
+  [ "$(cd .claude/skills 2>/dev/null && pwd -P)" = "$(cd .agents/skills && pwd -P)" ] || fail ".claude/skills 没有指向 .agents/skills"
+else
+  fail ".claude/skills 应是指向 ../.agents/skills 的符号链接（运行：ln -s ../.agents/skills .claude/skills）"
+fi
+for d in .agents/skills/*/; do
+  s="$d/SKILL.md"
+  if [ ! -f "$s" ]; then fail "$d 缺少 SKILL.md"; continue; fi
+  head -5 "$s" | grep -q '^name:' && head -5 "$s" | grep -q '^description:' || fail "$s 的 frontmatter 缺 name 或 description"
+done
+
+# 4. 脚本可执行
+for f in scripts/* .githooks/* .claude/hooks/*.sh; do
+  [ -f "$f" ] && [ ! -x "$f" ] && fail "$f 不可执行（chmod +x $f）"
+done
+
+# 5. 初始化是否完成
+grep -q 'AGENT_KIT_SMOKE_TODO' scripts/smoke && warn "scripts/smoke 还没写（初始化必做项）"
+if [ -z "${CI:-}" ] && [ "$(git config core.hooksPath)" != ".githooks" ]; then
+  echo "  ! git hooks 未启用，运行 scripts/setup" >&2; warns=$((warns+1))
+fi
+{%- if team_mode %}
+
+# 6. 多人模式：规则和共享契约要有所有者
+if [ ! -f .github/CODEOWNERS ]; then
+  fail "多人模式需要 .github/CODEOWNERS"
+else
+  grep -q 'AGENT_KIT_TODO' .github/CODEOWNERS && warn ".github/CODEOWNERS 还没填负责人"
+  for p in /AGENTS.md /scripts/ /.github/ /docs/code-standards.md; do
+    grep -qE "^${p}[[:space:]]" .github/CODEOWNERS || fail ".github/CODEOWNERS 没有覆盖 $p"
+  done
+fi
+{%- endif %}
+
+if [ $fails -gt 0 ]; then
+  echo "doctor: $fails 项失败，$warns 项警告" >&2
+  exit 1
+fi
+echo "doctor: 通过（$warns 项警告）"
