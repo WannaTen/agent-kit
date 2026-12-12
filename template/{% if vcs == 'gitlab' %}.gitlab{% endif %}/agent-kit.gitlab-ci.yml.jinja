@@ -1,0 +1,56 @@
+# agent-kit 的 CI 作业，由 agent-kit 管理（copier update 会更新这个文件）。
+# 根目录的 .gitlab-ci.yml 归项目所有，用 include 引入本文件：
+#
+#   include:
+#     - local: .gitlab/agent-kit.gitlab-ci.yml
+#
+# 作业放在 test 阶段：根文件定义了 stages 的话，里面要有 test。
+# 镜像和 runner tags 在 .agent-kit/copier-answers.yml 的 ci_image、ci_tags，改完 copier update。
+# 设置 → 合并请求里打开「流水线必须成功」，这两个作业才是合并前的最终判定。
+
+.agent-kit:
+  image: {{ ci_image }}
+{%- if ci_tags.split() %}
+  tags:
+{%- for t in ci_tags.split() %}
+    - {{ t }}
+{%- endfor %}
+{%- endif %}
+  stage: test
+  variables:
+    GIT_DEPTH: "0"   # risk 要找 merge-base，需要完整历史
+{%- if stack == "node" and install_cmd.split()[0:1] in (["pnpm"], ["yarn"]) %}
+  before_script:
+    - corepack enable
+{%- endif %}
+
+agent-kit-verify:
+  extends: .agent-kit
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "{{ default_branch }}"
+  script:
+    - scripts/setup
+    - scripts/verify
+
+agent-kit-risk:
+  # 用目标分支上的 scripts/risk 和规则文件来评判 MR，MR 改不了评判它自己的规则。
+  # CI_MERGE_REQUEST_LABELS 在流水线创建时取值：加标签后要新建流水线，重试旧作业看不到新标签。
+  extends: .agent-kit
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - |
+      target="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      git fetch -q origin "+refs/heads/$target:refs/remotes/origin/$target"
+      BASE="origin/$target"
+      tmp=$(mktemp -d)
+      if git show "$BASE:scripts/risk" > "$tmp/risk" 2>/dev/null; then
+        git show "$BASE:.agent-kit/risk-paths" > "$tmp/risk-paths" 2>/dev/null || : > "$tmp/risk-paths"
+        export AGENT_KIT_RISK_RULES="$tmp/risk-paths"
+      else
+        echo "目标分支上还没有 scripts/risk（第一次引入），使用 MR 中的版本"
+        cp scripts/risk "$tmp/risk"
+      fi
+      chmod +x "$tmp/risk"
+      PR_LABELS="${CI_MERGE_REQUEST_LABELS:-}" "$tmp/risk" --base "$BASE" --enforce

@@ -12,8 +12,8 @@ pass=0; failn=0
 ok()   { echo "  ✓ $*"; pass=$((pass+1)); }
 bad()  { echo "  ✗ $*"; failn=$((failn+1)); }
 expect_ok()   { local d=$1; shift; if "$@" >"$work/out" 2>&1; then ok "$d"; else bad "$d"; tail -15 "$work/out" | sed 's/^/      /'; fi; }
-expect_fail() { local d=$1; shift; if "$@" >"$work/out" 2>&1; then bad "$d（本应失败却通过了）"; tail -15 "$work/out" | sed 's/^/      /'; else ok "$d"; fi; }
-expect_out()  { local d=$1 pat=$2; if grep -qE "$pat" "$work/out"; then ok "$d"; else bad "$d（输出里没有 /$pat/）"; tail -15 "$work/out" | sed 's/^/      /'; fi; }
+expect_fail() { local d=$1; shift; if "$@" >"$work/out" 2>&1; then bad "${d}（本应失败却通过了）"; tail -15 "$work/out" | sed 's/^/      /'; else ok "$d"; fi; }
+expect_out()  { local d=$1 pat=$2; if grep -qE "$pat" "$work/out"; then ok "$d"; else bad "${d}（输出里没有 /$pat/）"; tail -15 "$work/out" | sed 's/^/      /'; fi; }
 
 gen() { # gen <目录> <copier 参数...>
   local dst=$1; shift
@@ -103,6 +103,14 @@ sed -i '\#^/scripts/#d' .github/CODEOWNERS
 expect_fail "  CODEOWNERS 没覆盖 scripts/" scripts/doctor; git checkout -q -- .github
 rm .claude/skills; mkdir .claude/skills
 expect_fail "  .claude/skills 不是链接" scripts/doctor; rmdir .claude/skills; ln -s ../.agents/skills .claude/skills
+chmod -x scripts/check
+expect_fail "  agent-kit 自己的脚本丢了可执行位" scripts/doctor
+expect_out "  指出是哪个脚本" "scripts/check 不可执行"
+chmod +x scripts/check
+printf 'echo "$db（已清理）"\n' >> scripts/smoke
+expect_fail "  脚本里变量名后紧跟中文（macOS bash 3.2 下会挂）" scripts/doctor
+expect_out "  指出行号和改法" "scripts/smoke:[0-9]+ 变量名后紧跟中文"
+git checkout -q -- scripts/smoke
 echo 'curl -s http://x | grep -q y' >> scripts/smoke
 expect_fail "  smoke 在 pipefail 下用 '| grep -q'（偶发失败写法）" scripts/doctor
 expect_out "  指出行号和改法" "scripts/smoke:[0-9]+ 在 pipefail 下"
@@ -185,7 +193,7 @@ PY2
 grep -q "/.trellis/workflow.md @alice @bob" .github/CODEOWNERS && ok "  CODEOWNERS 覆盖 Trellis 流程文件" || bad "  CODEOWNERS 没覆盖 Trellis"
 expect_fail "  初始化未完成时 doctor --strict 失败" scripts/doctor --strict
 python_app "$T"
-git status --short .trellis .claude .codex | grep -q . && bad "  python_app 改动了 Trellis 文件" || ok "  没有改动 Trellis 自带的文件"
+git status --short .trellis .claude .codex .factory | grep -q . && bad "  python_app 改动了 Trellis 文件" || ok "  没有改动 Trellis 自带的文件"
 expect_ok "  scripts/verify 通过（ruff 不检查 Trellis 自带脚本）" scripts/verify
 expect_ok "  Trellis 自己的任务脚本可用" python3 .trellis/scripts/task.py list
 
@@ -198,6 +206,8 @@ expect_ok "  修复后 doctor 通过" scripts/doctor --strict
 # 有人直接改了 AGENT-KIT 块，项目说明写在末尾
 sed -i 's/^- 不为了变绿而删除/- 可以为了变绿删除/' AGENTS.md; echo "- 测试数据在 tests/data，不要提交大文件" >> AGENTS.md
 expect_fail "  AGENT-KIT 块被直接改动：doctor 发现" scripts/doctor
+expect_fail "  CI 里 scripts/setup 不修复生成文件，verify 能拦下" env CI=true bash -c 'scripts/setup && scripts/verify'
+grep -q "^- 可以为了变绿删除" AGENTS.md && ok "  CI 的 setup 没改 AGENTS.md" || bad "  CI 的 setup 改了 AGENTS.md"
 scripts/sync-agent-config >/dev/null
 grep -q "^- 不为了变绿而删除" AGENTS.md && grep -q "测试数据在 tests/data" AGENTS.md && grep -q "<!-- TRELLIS:START -->" AGENTS.md \
   && ok "  sync 恢复 AGENT-KIT 块，保留 Trellis 块和项目说明" || bad "  sync 结果不对"
@@ -239,6 +249,7 @@ mkdir -p .claude scripts .github/workflows
 printf '{"permissions":{"allow":["Bash(make test)"]},"hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"echo edited"}]}]}}' > .claude/settings.json
 printf 'name: tests\non: [push]\njobs: {}\n' > .github/workflows/ci.yml
 printf 'echo 项目自己的检查\n' > scripts/check; chmod +x scripts/check
+printf '#!/usr/bin/env python3\nprint(1)\n' > scripts/util.py   # 项目自己的脚本，故意不可执行
 printf 'secret.env\n' > .gitignore
 git add -A; git commit -qm "已有项目"
 echo "dirty" > dirty.txt
@@ -260,10 +271,227 @@ grep -q "项目自己的检查" .agent-kit/legacy/scripts/check && grep -q "harn
 grep -q "legacy/scripts/check" .agent-kit/ADOPT.md && ok "  ADOPT.md 列出了待处理的 legacy 文件" || bad "  ADOPT.md 没列 legacy"
 ls .trellis/tasks | grep -q adopt-agent-kit && ok "  建了 Trellis 接入任务" || bad "  没建 Trellis 任务"
 git diff --quiet main -- app.py && ok "  没碰业务代码" || bad "  改动了业务代码"
+[ ! -x scripts/util.py ] && ok "  没给项目自己的 scripts/util.py 加可执行位" || bad "  改了项目文件的权限"
+scripts/doctor >"$work/out" 2>&1; grep -q "util.py" "$work/out" && bad "  doctor 要求项目自己的 scripts 文件可执行" || ok "  doctor 不管项目自己的 scripts 文件"
 [ -z "$(git status --porcelain)" ] && ok "  骨架已提交，工作区干净" || bad "  有未提交的文件"
 expect_fail "  已接入的项目再跑 adopt 会拒绝" "$kit/adopt" "$E" --ref HEAD
 cd "$kit"
 
+echo "== 14. Factory Droid"
+DR=$work/droid
+expect_ok "  Trellis 模式只配 Droid：生成" gen "$DR" -d project_name=todo -d stack=python -d use_trellis=true -d droid=true -d trellis_platforms=--droid -d team_mode=true -d "owners=@alice"
+cd "$DR"
+python3 - <<'PY2' && ok "  .factory/settings.json：Trellis 的 hooks + agent-kit 的 Stop hook，没有 SubagentStop" || bad "  .factory/settings.json 合并不对"
+import json; h=json.load(open(".factory/settings.json"))["hooks"]
+assert "SessionStart" in h
+assert any("stop-check.sh" in x["command"] for e in h["Stop"] for x in e["hooks"])
+assert not any("stop-check.sh" in x["command"] for e in h.get("SubagentStop", []) for x in e["hooks"])
+PY2
+[ ! -e .claude/settings.json ] && [ ! -e .claude/skills ] && ok "  没配 Claude Code 时不生成 .claude/settings.json 和 .claude/skills" || bad "  不该有 .claude 的 settings/skills"
+grep -q "^/.factory/ @alice" .github/CODEOWNERS && ok "  CODEOWNERS 覆盖 .factory/" || bad "  CODEOWNERS 没覆盖 .factory/"
+python_app "$DR"
+git status --short .trellis .factory | grep -q . && bad "  python_app 改动了 Trellis 文件" || ok "  没有改动 Trellis 自带的文件"
+expect_ok "  scripts/verify 通过（ruff 不检查 .factory）" scripts/verify
+cmd=$(python3 -c "import json;print(next(x['command'] for e in json.load(open('.factory/settings.json'))['hooks']['Stop'] for x in e['hooks'] if 'stop-check' in x['command']))")
+git checkout -q -b droidhook; echo "x = 1  " >> src/todo/__init__.py
+( cd src && echo '{"hook_event_name":"Stop","stop_hook_active":false,"cwd":"x"}' | CLAUDE_PROJECT_DIR=$PWD FACTORY_PROJECT_DIR=$PWD sh -c "$cmd" ) >"$work/out" 2>&1; rc=$?
+[ $rc -eq 2 ] && ok "  Droid 的 Stop hook 在子目录里触发也能找到脚本，check 不过时 exit 2" || { bad "  期望 exit 2，实际 $rc"; tail -5 "$work/out"; }
+expect_out "  把失败原因喂回给 agent" "scripts/check 没有通过"
+git checkout -q -- .; git checkout -q main
+python3 -c "import json;d=json.load(open('.factory/settings.json'));d['hooks'].pop('Stop');json.dump(d,open('.factory/settings.json','w'))"
+expect_fail "  .factory/settings.json 丢了 Stop hook：doctor 发现" scripts/doctor
+expect_out "  指出缺的是 Droid 的 Stop hook" "factory/settings.json 缺少 agent-kit 的 Stop hook"
+expect_ok "  scripts/setup 修复" scripts/setup
+expect_ok "  修复后 doctor 通过" scripts/doctor --strict
+git checkout -q -b r4; echo '{}' > .factory/x.json; git add -A; git commit -qm f
+scripts/risk --base main >"$work/out" 2>&1; expect_out "  改 .factory：高风险" "改动风险：高"
+git checkout -q main
+
+DB=$work/droid-both
+expect_ok "  Trellis 模式 droid=true：默认平台带上 --droid" gen "$DB" -d project_name=todo -d stack=python -d use_trellis=true -d droid=true -d team_mode=false
+python3 - "$DB" <<'PY2' && ok "  Claude Code 和 Droid 两边都有 agent-kit 的 hook" || bad "  两个平台的 hook 不全"
+import json, sys, os; os.chdir(sys.argv[1])
+c=json.load(open(".claude/settings.json"))["hooks"]; f=json.load(open(".factory/settings.json"))["hooks"]
+assert any("stop-check.sh" in x["command"] for e in c["Stop"] for x in e["hooks"]) and "SubagentStop" in c
+assert any("stop-check.sh" in x["command"] for e in f["Stop"] for x in e["hooks"])
+PY2
+grep -q -- "--droid" "$DB/.agent-kit/copier-answers.yml" && ok "  答案里记下了 --droid" || bad "  trellis_platforms 没带 --droid"
+
+DN=$work/droid-solo
+expect_ok "  不用 Trellis、droid=true：生成" gen "$DN" -d project_name=solo -d stack=python -d use_trellis=false -d droid=true -d team_mode=false
+grep -q 'stop-check.sh' "$DN/.factory/settings.json" 2>/dev/null && ok "  生成了 .factory/settings.json 的 Stop hook" || bad "  缺 .factory/settings.json"
+( cd "$DN" && git init -q && scripts/doctor ) >"$work/out" 2>&1 && ok "  doctor 通过" || { bad "  doctor 失败"; cat "$work/out"; }
+( cd "$DN" && echo '{}' > .factory/settings.json && scripts/doctor ) >"$work/out" 2>&1 && bad "  Droid hook 丢了 doctor 没发现" || ok "  Droid hook 丢了：doctor 发现"
+[ ! -e "$S/.factory" ] && ok "  droid=false 时不生成 .factory/" || bad "  droid=false 也生成了 .factory/"
+
+echo "== 15. 已有项目接入：项目已经装了 Trellis（只配 Droid）"
+G=$work/existing-droid; mkdir -p "$G" && cd "$G" && git init -q -b main
+cp "$fx/app.py" app.py; printf 'secret.env\n' > .gitignore
+npx --yes --package=@mindfoldhq/trellis@0.6.17 -- trellis init --droid -y -u selftest >/dev/null 2>&1
+rm -f .trellis/.developer
+git add -A; git commit -qm "已有 Trellis 项目"
+expect_ok "  adopt 完成" "$kit/adopt" "$G" --ref HEAD
+grep -q "^droid: true" .agent-kit/copier-answers.yml && ok "  有 .factory/ 时自动选 droid=true" || bad "  没识别出 Droid"
+[ ! -e .claude/settings.json ] && ok "  没有凭空生成 .claude/settings.json" || bad "  生成了不该有的 .claude/settings.json"
+python3 - <<'PY2' && ok "  .factory/settings.json 保留 Trellis 的 hooks 并加上 Stop hook" || bad "  .factory/settings.json 不对"
+import json; h=json.load(open(".factory/settings.json"))["hooks"]
+assert "SessionStart" in h and "UserPromptSubmit" in h
+assert any("stop-check.sh" in x["command"] for e in h["Stop"] for x in e["hooks"])
+PY2
+expect_ok "  sync-agent-config --check 通过" python3 scripts/sync-agent-config --check
+cd "$kit"
+
+echo "== 16. 已有项目接入：探测命令、分支和禁区线索"
+H=$work/existing-pip; mkdir -p "$H/tests" "$H/vendor/blob" && cd "$H" && git init -q -b main
+cp "$fx/app.py" app.py
+cat > pyproject.toml <<'TOML'
+[project]
+name = "legacy"
+version = "0.0.0"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+dev = ["ruff==0.15.20"]
+
+[tool.ruff]
+extend-exclude = ["vendor/blob"]
+
+[tool.ruff.format]
+TOML
+printf 'import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n' > tests/test_app.py
+printf 'stages: [test]\ntest:\n  script:\n    - python3 -m pip install -e ".[dev]"\n    - python3 -m unittest discover -s tests -v\npy38:\n  script:\n    - python3 -m py_compile app.py\n' > .gitlab-ci.yml
+echo x > vendor/blob/data.bin; ( cd vendor/blob && sha256sum data.bin > SHA256SUMS )
+git add -A; git commit -qm "已有项目"
+git remote add origin git@gitlab.example.invalid:g/legacy.git
+git update-ref refs/remotes/origin/main HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git checkout -q -b release
+printf -- '- vendor/blob 按 SHA256SUMS 发布给设备，任何字节都不能改\n' > "$work/notes.md"
+expect_ok "  adopt 完成" "$kit/adopt" "$H" --ref HEAD --notes "$work/notes.md" -d team_mode=true
+grep -q '^default_branch: release' .agent-kit/copier-answers.yml && ok "  主干记为接入时所在的分支 release" || bad "  default_branch 不对"
+grep -q 'install -e ".\[dev\]"' scripts/setup && ! grep -q 'uv sync' scripts/setup && ok "  setup 用项目的 pip 安装方式，不用 uv" || bad "  setup 命令不对"
+grep -q 'python3 -m unittest discover -s tests -f' scripts/check && grep -q 'python3 -m unittest discover -s tests$' scripts/verify \
+  && ok "  check/verify 用标准库 unittest，不换成 pytest" || bad "  测试命令不对"
+! grep -qE 'uvx|uv run|pytest' scripts/check scripts/verify && ok "  check/verify 不引入 uv、pytest" || bad "  check/verify 引入了项目没有的工具"
+grep -q 'python3 -m ruff check --extend-exclude .trellis' scripts/check && grep -qx 'python3 -m ruff format --check \.' scripts/check \
+  && ok "  ruff 0.15 的 format 不加 --extend-exclude（它不支持）" || { bad "  ruff 命令不对"; grep ruff scripts/check; }
+bash -n scripts/check && bash -n scripts/verify && bash -n scripts/setup && ok "  生成的脚本语法正确" || bad "  脚本语法错误"
+A=.agent-kit/ADOPT.md
+grep -q 'python3 -m py_compile app.py' $A && ok "  ADOPT 原样列出 CI 里的命令" || bad "  ADOPT 没列 CI 命令"
+grep -q 'vendor/blob/` 下有校验和文件' $A && grep -q 'ruff 配置里排除的目录：`vendor/blob`' $A && ok "  ADOPT 列出校验和文件和 ruff 排除项" || bad "  ADOPT 没列禁区线索"
+grep -q '\*\*主干分支。\*\*' $A && grep -q '\*\*ruff 的排除目录。\*\*' $A \
+  && ok "  待人决定：分支、ruff 排除" || bad "  待人决定不全"
+! grep -q '\*\*CI 在 GitLab 上。\*\*' $A && ! grep -q '\*\*CODEOWNERS。\*\*' $A && ok "  GitLab 的 CI 和 CODEOWNERS 不再列为待人决定" || bad "  GitLab 仍被列为待人决定"
+grep -q '^vcs: gitlab' .agent-kit/copier-answers.yml && [ -f .gitlab/agent-kit.gitlab-ci.yml ] && [ -f .gitlab/CODEOWNERS ] \
+  && [ -f .gitlab/merge_request_templates/Default.md ] && [ ! -e .github ] && ok "  按 GitLab 生成：CI 作业、CODEOWNERS、MR 模板，没有 .github/" || bad "  GitLab 文件不对"
+grep -q '^py38:' .gitlab-ci.yml && grep -q 'local: .gitlab/agent-kit.gitlab-ci.yml' .gitlab-ci.yml && grep -q '末尾加了 include' $A \
+  && ok "  保留项目的根 .gitlab-ci.yml，末尾加上 include" || { bad "  根 .gitlab-ci.yml 不对"; cat .gitlab-ci.yml; }
+grep -q 'glab mr create' .agents/skills/ship/SKILL.md && ! grep -q 'gh pr' .agents/skills/ship/SKILL.md && ok "  ship 用 glab" || bad "  ship 不对"
+grep -q '任何字节都不能改' $A && ! grep -q '交给 agent 之前，人在这里写' $A && ok "  --notes 写进「人补充的注意事项」" || bad "  --notes 没写进去"
+grep -q 'risk --base release' $A && ok "  完成标准用 release 做 risk 基线" || bad "  risk 基线不对"
+prd=$(ls -d .trellis/tasks/*-adopt-agent-kit 2>/dev/null | tail -1)/prd.md
+grep -q '按 `.agent-kit/ADOPT.md` 完成接入' "$prd" 2>/dev/null && ok "  没登记 Trellis 身份也建了任务，prd.md 指向 ADOPT.md" || bad "  Trellis 任务或 prd.md 不对"
+[ -z "$(git status --porcelain)" ] && ok "  骨架已提交，工作区干净" || bad "  有未提交的文件"
+cd "$kit"
+
+N=$work/existing-nolint; mkdir -p "$N/tests" && cd "$N" && git init -q -b main
+cp "$fx/app.py" app.py; echo 'requests' > requirements.txt
+printf 'import unittest\n' > tests/test_x.py
+git add -A; git commit -qm "已有项目"
+expect_ok "  没有 lint 的项目：adopt 完成（-d 指定测试命令）" "$kit/adopt" "$N" --ref HEAD -d use_trellis=false -d "test_cmd=make test"
+! grep -q ruff scripts/check && grep -qE "^lint_cmd: '?-'?$" .agent-kit/copier-answers.yml && ok "  没有 lint 工具就不跑 lint，不替项目加 ruff" || bad "  给没有 lint 的项目加了 ruff"
+grep -q 'pip install -r requirements.txt' scripts/setup && ok "  setup 用 requirements.txt" || bad "  setup 不对"
+grep -qx 'make test' scripts/verify && grep -qx 'python3 -m unittest discover -s tests -f' scripts/check && ok "  -d 覆盖探测结果，没覆盖的仍按探测生成" || { bad "  -d 覆盖不对"; grep -nE 'make|unittest' scripts/check scripts/verify; }
+cd "$kit"
+
+J=$work/existing-pnpm; mkdir -p "$J" && cd "$J" && git init -q -b main
+printf '{"name":"web","scripts":{"lint":"eslint .","typecheck":"tsc --noEmit","build":"vite build","test":"vitest run"}}\n' > package.json
+echo "lockfileVersion: '9.0'" > pnpm-lock.yaml
+git add -A; git commit -qm "已有项目"
+expect_ok "  pnpm 项目：adopt 完成" "$kit/adopt" "$J" --ref HEAD -d use_trellis=false
+grep -qx 'pnpm install --frozen-lockfile' scripts/setup && grep -qx 'pnpm run lint' scripts/check && grep -qx 'pnpm run typecheck' scripts/check \
+  && grep -qx 'pnpm run build' scripts/verify && grep -qx 'pnpm test' scripts/verify && ok "  命令都用 pnpm 和 package.json 里已有的 scripts" || bad "  pnpm 命令不对"
+grep -q 'pnpm/action-setup' .github/workflows/agent-kit.yml && grep -q 'cache: pnpm' .github/workflows/agent-kit.yml && ok "  CI 装 pnpm" || bad "  CI 没装 pnpm"
+grep -q '\*\*项目没有 CI。\*\*' .agent-kit/ADOPT.md && ok "  没有 CI 时列进待人决定" || bad "  没提示缺 CI"
+cd "$kit"
+
+echo "== 17. GitLab"
+L=$work/gitlab
+expect_ok "  生成：GitLab，多人模式" gen "$L" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice" -d vcs=gitlab -d "ci_tags=agent_ci docker"
+cd "$L"
+[ ! -e .github ] && [ -f .gitlab/agent-kit.gitlab-ci.yml ] && [ -f .gitlab-ci.yml ] && [ -f .gitlab/CODEOWNERS ] \
+  && [ -f .gitlab/merge_request_templates/Default.md ] && [ -f .gitlab/issue_templates/task.md ] \
+  && ok "  生成 .gitlab/ 下的 CI 作业、CODEOWNERS、MR 和 issue 模板，根 .gitlab-ci.yml，没有 .github/" || bad "  GitLab 文件不全"
+uv run -q --no-project --with pyyaml python - <<'PY' >"$work/out" 2>&1 && ok "  CI 文件是合法 YAML：根文件 include 作业文件，作业带 runner tags" || { bad "  CI YAML 不对"; cat "$work/out"; }
+import yaml
+root = yaml.safe_load(open(".gitlab-ci.yml")); jobs = yaml.safe_load(open(".gitlab/agent-kit.gitlab-ci.yml"))
+assert {"local": ".gitlab/agent-kit.gitlab-ci.yml"} in root["include"] and "test" in root["stages"]
+assert jobs[".agent-kit"]["tags"] == ["agent_ci", "docker"] and jobs[".agent-kit"]["stage"] == "test"
+assert jobs["agent-kit-verify"]["script"] == ["scripts/setup", "scripts/verify"]
+assert "merge_request_event" in str(jobs["agent-kit-risk"]["rules"])
+PY
+grep -q '/.gitlab-ci.yml @alice' .gitlab/CODEOWNERS && grep -q '^high .gitlab-ci.yml' .agent-kit/risk-paths && ok "  CODEOWNERS 和风险规则覆盖 .gitlab/、.gitlab-ci.yml" || bad "  CODEOWNERS 或风险规则不对"
+grep -q 'merge_request_templates/Default.md' AGENTS.md && grep -q 'glab mr create' .agents/skills/ship/SKILL.md && ! grep -qE '\bgh (pr|run|issue)' .agents/skills/*/SKILL.md \
+  && ok "  AGENTS.md 指向 MR 模板，skills 用 glab" || bad "  AGENTS.md 或 skills 还在用 GitHub"
+python_app "$L"
+expect_ok "  scripts/verify 通过" scripts/verify
+cp .gitlab-ci.yml "$work/root-ci.bak"; sed -i '/agent-kit.gitlab-ci.yml/d' .gitlab-ci.yml
+expect_ok "  根文件没 include agent-kit 的作业：普通 doctor 只警告" scripts/doctor
+expect_fail "  根文件没 include agent-kit 的作业：doctor --strict 失败" scripts/doctor --strict
+expect_out "  指出缺 include" "没有 include .gitlab/agent-kit.gitlab-ci.yml"
+cp "$work/root-ci.bak" .gitlab-ci.yml
+sed -i '\#^/scripts/#d' .gitlab/CODEOWNERS
+expect_fail "  .gitlab/CODEOWNERS 没覆盖 scripts/" scripts/doctor; git checkout -q -- .gitlab
+printf '* @bob\n' > CODEOWNERS
+expect_fail "  根目录 CODEOWNERS 优先生效：doctor 检查它" scripts/doctor
+expect_out "  指出生效的是根目录那份" "^  ✗ CODEOWNERS 没有覆盖"
+rm CODEOWNERS
+expect_ok "  恢复后 doctor --strict 通过" scripts/doctor --strict
+
+# 在本地模拟 MR 流水线跑 agent-kit-risk 作业的脚本
+git init -q --bare "$work/gl-remote.git"; git remote add origin "$work/gl-remote.git"; git push -q --no-verify origin main
+uv run -q --no-project --with pyyaml python -c 'import yaml;print("\n".join(yaml.safe_load(open(".gitlab/agent-kit.gitlab-ci.yml"))["agent-kit-risk"]["script"]))' > "$work/risk-job.sh"
+git checkout -q -b gl-weaken; sed -i '/assert items ==/d' tests/test_todo.py; git commit -qam "删一条断言"
+expect_fail "  risk 作业：MR 削弱测试、没有标签时失败" env CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main CI_MERGE_REQUEST_LABELS= bash -e "$work/risk-job.sh"
+expect_out "  用目标分支的基线判断" "基线 \`origin/main\`"
+expect_ok "  risk 作业：有 allow-test-weakening 标签时放行" env CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main CI_MERGE_REQUEST_LABELS=bug,allow-test-weakening bash -e "$work/risk-job.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > scripts/risk; git commit -qam "顺手改掉评判规则"
+expect_fail "  risk 作业：MR 改了 scripts/risk 也没用，跑的是目标分支上的版本" env CI_MERGE_REQUEST_TARGET_BRANCH_NAME=main CI_MERGE_REQUEST_LABELS= bash -e "$work/risk-job.sh"
+git checkout -q -f main
+
+LT=$work/gitlab-trellis
+expect_ok "  Trellis 模式 + GitLab：生成" gen "$LT" -d project_name=todo -d stack=python -d use_trellis=true -d team_mode=true -d "owners=@alice" -d vcs=gitlab
+cd "$LT"
+grep -q '/.trellis/workflow.md @alice' .gitlab/CODEOWNERS && grep -q 'merge_request_templates/Default.md' AGENTS.md && [ ! -e .github ] \
+  && ok "  CODEOWNERS 覆盖 Trellis 流程文件，AGENT-KIT 块指向 MR 模板" || bad "  Trellis + GitLab 渲染不对"
+python_app "$LT"
+expect_ok "  scripts/verify 通过" scripts/verify
+cd "$kit"
+
+echo "== 18. 已有 GitLab 项目接入：根 .gitlab-ci.yml 的几种写法"
+glproj() { # glproj <目录> <.gitlab-ci.yml 内容>
+  mkdir -p "$1" && cd "$1" && git init -q -b main && cp "$fx/app.py" app.py && printf '%s' "$2" > .gitlab-ci.yml
+  git add -A && git commit -qm "已有项目"
+}
+glproj "$work/gl-list" $'include:\n  - project: ci/templates\n    file: python.yml\nlint:\n  image: python:3.11\n  tags: [shared, linux]\n  script:\n    - echo lint\n'
+expect_ok "  include 是列表：adopt 完成" "$kit/adopt" "$PWD" --ref HEAD -d use_trellis=false
+uv run -q --no-project --with pyyaml python - <<'PY' >"$work/out" 2>&1 && ok "  在已有 include 列表里加一项，原有的保留" || { bad "  include 列表不对"; cat .gitlab-ci.yml; }
+import yaml; inc = yaml.safe_load(open(".gitlab-ci.yml"))["include"]
+assert {"local": ".gitlab/agent-kit.gitlab-ci.yml"} in inc and any(i.get("project") == "ci/templates" for i in inc)
+PY
+grep -q '^ci_image: python:3.11' .agent-kit/copier-answers.yml && grep -q 'shared' .gitlab/agent-kit.gitlab-ci.yml && grep -q 'linux' .gitlab/agent-kit.gitlab-ci.yml \
+  && ok "  CI 镜像和 runner tags 沿用项目的" || { bad "  镜像或 tags 不对"; grep -nE 'image|tags|- ' .gitlab/agent-kit.gitlab-ci.yml | head; }
+cd "$kit"
+glproj "$work/gl-stages" $'stages: [build, deploy]\nbuild:\n  stage: build\n  script:\n    - echo build\n'
+expect_ok "  stages 里没有 test：adopt 完成" "$kit/adopt" "$PWD" --ref HEAD -d use_trellis=false
+! grep -q 'agent-kit.gitlab-ci.yml' .gitlab-ci.yml && grep -q '\*\*CI 的 include。\*\*' .agent-kit/ADOPT.md && grep -q '里没有 `test`' .agent-kit/ADOPT.md \
+  && ok "  不改根文件（会让流水线报错），写进待人决定" || { bad "  stages 冲突处理不对"; cat .gitlab-ci.yml; }
+expect_fail "  doctor --strict 提醒还没 include" scripts/doctor --strict
+expect_out "  指出缺 include" "没有 include"
+cd "$kit"
+glproj "$work/gl-str" $'include: ci/base.yml\ntest:\n  script:\n    - echo t\n'
+expect_ok "  include 是单个字符串：adopt 完成" "$kit/adopt" "$PWD" --ref HEAD -d use_trellis=false
+! grep -q 'agent-kit.gitlab-ci.yml' .gitlab-ci.yml && grep -q '不是列表写法' .agent-kit/ADOPT.md && ok "  不自动改，写进待人决定" || bad "  include 字符串处理不对"
+cd "$kit"
 echo
-echo "通过 $pass，失败 $failn"
+echo "通过 ${pass}，失败 $failn"
 [ $failn -eq 0 ]

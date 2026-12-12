@@ -1,5 +1,11 @@
+{%- if vcs == "gitlab" -%}
+# 规则和共享契约的负责人。保护分支开启「需要代码所有者批准」（GitLab 付费版功能）后，
+# 改这些路径的 MR 必须由对应负责人批准。
+# GitLab 依次查找根目录、docs/、.gitlab/ 下的 CODEOWNERS，只用第一个找到的。
+{%- else -%}
 # 规则和共享契约的负责人。分支保护开启 "Require review from Code Owners" 后，
 # 改这些路径的 PR 必须由对应负责人批准。
+{%- endif %}
 # 按项目补充共享契约路径（公共 API、schema、迁移等）。
 {%- set o = owners if owners else "@AGENT_KIT_TODO" %}
 
@@ -8,10 +14,18 @@
 /CLAUDE.md {{ o }}
 /{{ kb }}/code-standards.md {{ o }}
 /scripts/ {{ o }}
+{%- if vcs == "gitlab" %}
+/.gitlab/ {{ o }}
+/.gitlab-ci.yml {{ o }}
+{%- else %}
 /.github/ {{ o }}
+{%- endif %}
 /.agent-kit/ {{ o }}
 /.githooks/ {{ o }}
 /.claude/ {{ o }}
+{%- if use_trellis or droid %}
+/.factory/ {{ o }}
+{%- endif %}
 /.agents/ {{ o }}
 {%- if use_trellis %}
 /.codex/ {{ o }}

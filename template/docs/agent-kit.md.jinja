@@ -13,41 +13,49 @@
 | 入口 | `AGENTS.md`（`CLAUDE.md` 导入它） | 所有 agent 的目录{% if use_trellis %}：上面是 Trellis 块，中间是 AGENT-KIT 块（来源 `.agent-kit/AGENTS.kit.md`），末尾是项目自己的说明{% else %}，≤100 行{% endif %} |
 | 知识 | `{{ kb }}/architecture.md`、`{{ kb }}/code-standards.md`、{% if use_trellis %}`{{ kb }}/verification.md`、`.trellis/spec/` 其他层{% else %}`docs/decisions/`{% endif %}、`LESSONS.md` | 写下来的才算数，对话里的不算 |
 | 判定 | `scripts/check`（快）、`scripts/verify`（全量）、`scripts/smoke`、`scripts/risk`、`scripts/doctor` | 本地和 CI 用同一套命令 |
-| 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh`{% if use_trellis %}（主会话 Stop 和 trellis-check 子 agent 结束时都会跑）{% endif %} | 让错误早点暴露；不是最终判定 |
-| 最终判定 | `.github/workflows/agent-kit.yml` + 分支保护 | 只有 CI 绿的能进主干 |
+| 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh`{% if use_trellis %}（Claude Code 的主会话 Stop 和 trellis-check 子 agent 结束时都会跑；Droid 只在主会话 Stop 时跑，由 `.factory/settings.json` 调用）{% elif droid %}（Claude Code 和 Droid 的 Stop hook 都调用它，分别配在 `.claude/settings.json`、`.factory/settings.json`）{% endif %} | 让错误早点暴露；不是最终判定 |
+| 最终判定 | `{{ ci_file }}`{% if vcs == "gitlab" %}（根目录 `.gitlab-ci.yml` include 它）+ 保护分支和「流水线必须成功」{% else %} + 分支保护{% endif %} | 只有 CI 绿的能进主干 |
 {% if use_trellis %}| 任务流程 | `.trellis/workflow.md`、`.trellis/tasks/`、`trellis-*` skills 和子 agent | 规划 → 实现 → 检查 → 沉淀 spec → 提交 → finish-work |
-| 交付和回路 | agent-kit skills（`.agents/skills/` 和 `.claude/skills/` 各一份，`scripts/sync-agent-config` 同步） | verify、ship、retro、gc |
-{% else %}| 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start → verify → ship；retro、gc、decision |
+| 交付和回路 | agent-kit skills（`.agents/skills/` 和 `.claude/skills/` 各一份，`scripts/sync-agent-config` 同步；Codex、Droid 直接读 `.agents/skills/`） | verify、ship、retro、gc |
+{% else %}| 工作流 | `.agents/skills/`（`.claude/skills` 链接过去；Codex、Droid 直接读 `.agents/skills/`） | task-start → verify → ship；retro、gc、decision |
 {% endif %}
 | 自我修正 | `retro`（每天）、`gc`（每周）、`scripts/ralph` | 教训升级成检查；有上限的自动迭代 |
 
 ## 初始化验收（新项目必做）
 
 - [ ] `scripts/setup` 能在干净 checkout 上跑通
-- [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（默认命令按 {{ stack }} 生成，按需调整）
+- [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（{% if lint_cmd or test_cmd %}按 `.agent-kit/copier-answers.yml` 里的命令生成{% else %}默认命令按 {{ stack }} 生成{% endif %}；要换命令，改答案文件里的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd` 再 `copier update`，或者两处一起改）
 - [ ] `scripts/smoke` 从真实入口走通一条核心用户路径；**故意改坏核心逻辑，smoke 会失败**
 - [ ] `{{ kb }}/architecture.md` 写了模块、依赖方向、数据归属、对外契约{% if use_trellis %}
 - [ ] 做完 Trellis 的 `00-bootstrap-guidelines` 任务：把 `.trellis/spec/` 里用不到的层删掉，用得到的按项目实际写（不要留通用模板）
 - [ ] 用 Codex 的话：按 `trellis init` 的提示在 `~/.codex/config.toml` 打开 `features.hooks`，并 `/hooks` 批准一次{% endif %}
+- [ ] 用 Droid 的话：确认 Trellis 配了 Droid（`.factory/` 存在{% if use_trellis %}，没有就 `trellis init --droid`，再 `scripts/setup`{% endif %}），在 Droid 里 `/hooks` 的 Effective 页能看到 agent-kit 的 Stop hook
 - [ ] `.agent-kit/risk-paths` 按本项目调整了高风险路径
+{%- if vcs == "gitlab" %}
+- [ ] 根目录 `.gitlab-ci.yml` 里有 `include: - local: {{ ci_file }}`，定义了 `stages` 的话包含 `test`；`agent-kit-verify`、`agent-kit-risk` 能被项目的 runner 接走（镜像 `{{ ci_image }}`{% if ci_tags %}，tags `{{ ci_tags }}`{% endif %}，不对就改答案文件的 `ci_image`、`ci_tags` 再 `copier update`）
+- [ ] 推到 GitLab：设置 → 仓库 → 保护分支里 `{{ default_branch }}` 只允许通过 MR 合并；设置 → 合并请求里勾选「流水线必须成功」{% if team_mode %}；保护分支开启「需要代码所有者批准」（GitLab 付费版功能，免费版靠 MR 审批人工把关）{% endif %}
+- [ ] 建一个 `allow-test-weakening` 标签（`scripts/risk` 从 MR 的标签里读它。标签在流水线创建时读取：加标签后要新建一条流水线，重试旧作业看不到新标签）
+- [ ] 提一个故意失败的 MR（比如删掉一条断言），确认 CI 会拦下
+{%- else %}
 - [ ] 推到 GitHub，打开分支保护：`{{ default_branch }}` 必须通过 `verify` 和 `risk` 两个检查{% if team_mode %}，开启 "Require review from Code Owners"{% endif %}
 - [ ] 提一个故意失败的 PR（比如删掉一条断言），确认 CI 会拦下
+{%- endif %}
 - [ ] 开一个全新的 agent 会话（最好换一个 CLI），只给它仓库，看它能不能自己跑通 `scripts/verify`
 - [ ] `scripts/doctor --strict` 通过
 {%- if team_mode %}
-- [ ] `.github/CODEOWNERS` 填好了负责人
-- [ ] 两个人各开一个 agent 做一次演练：两个各自绿、合起来坏的 PR，确认合并前重跑（或合并队列）能拦下
+- [ ] `{{ codeowners }}` 填好了负责人{% if vcs == "gitlab" %}（项目根目录或 `docs/` 下已有 CODEOWNERS 时，GitLab 只用那一份，把条目并过去）{% endif %}
+- [ ] 两个人各开一个 agent 做一次演练：两个各自绿、合起来坏的 {{ pr }}，确认合并前重跑（或{% if vcs == "gitlab" %}合并列车{% else %}合并队列{% endif %}）能拦下
 {%- endif %}
 
 ## 日常：一个任务怎么走
 
 {% if use_trellis %}1. **开工**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree（`scripts/setup`），按 `.trellis/workflow.md` 建 Trellis 任务。`prd.md` 写验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
-2. **实现和检查**：`trellis-implement` 写代码，`trellis-check` 对照 spec 检查并跑 `scripts/check`；它结束时 hook 会再跑一次 `scripts/check`，不过会被打回。主会话结束时 Stop hook 也会检查；其他 agent 在 pre-push 时被拦。
+2. **实现和检查**：`trellis-implement` 写代码，`trellis-check` 对照 spec 检查并跑 `scripts/check`；它结束时 hook 会再跑一次 `scripts/check`，不过会被打回（Claude Code；Droid 的子 agent 结束时没有这道检查）。主会话结束时 Stop hook 也会检查（Claude Code 和 Droid）；其他 agent 在 pre-push 时被拦。
 3. **verify**：提交前跑 `scripts/verify`，按 `verify` skill 实际走一遍用户路径，给出带 commit SHA 的证据。然后 `trellis-update-spec`、提交、`finish-work`。
-4. **ship**：rebase 主干、重跑 verify、跑 `scripts/risk`、开 PR。{% else %}1. **task-start**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree，写下验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
-2. **写代码**：每次改完跑 `scripts/check`。Claude Code 的 Stop hook 会在 check 不过时拦住 agent，其他 agent 在 pre-push 时被拦。
+4. **ship**：rebase 主干、重跑 verify、跑 `scripts/risk`、开 {{ pr }}。{% else %}1. **task-start**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree，写下验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
+2. **写代码**：每次改完跑 `scripts/check`。Claude Code{% if droid %} 和 Droid{% endif %} 的 Stop hook 会在 check 不过时拦住 agent，其他 agent 在 pre-push 时被拦。
 3. **verify**：跑 `scripts/verify`，实际走一遍用户路径，给出带 commit SHA 的证据。
-4. **ship**：rebase 主干、重跑 verify、跑 `scripts/risk`、开 PR。{% endif %}
+4. **ship**：rebase 主干、重跑 verify、跑 `scripts/risk`、开 {{ pr }}。{% endif %}
 5. **评审**：让另一个 agent 审（最好换一个模型，比如 Claude 写、Codex 审），对照任务和 `docs/code-standards.md`。来回最多 3 轮。
 6. **合并**：按 `scripts/risk` 给出的等级——
 
@@ -57,7 +65,7 @@
 | 中 | 同上{% if team_mode %} + 一位同事批准（看设计和取舍，不逐行读）{% endif %} |
 | 高（判定规则、共享契约、持久数据、测试被削弱） | 同上 + {% if team_mode %}CODEOWNERS 所有者批准{% else %}你本人确认{% endif %}；测试被削弱还需要 `allow-test-weakening` 标签 |
 
-**并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 PR，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（PR 多了就开 GitHub 合并队列，`agent-kit.yml` 已经监听 `merge_group`）。
+**并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 {{ pr }}，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（{% if vcs == "gitlab" %}MR 多了可以开合并结果流水线和合并列车，这两个是 GitLab 付费版功能；免费版合并前先 rebase 到最新主干，让流水线重跑{% else %}PR 多了就开 GitHub 合并队列，`agent-kit.yml` 已经监听 `merge_group`{% endif %}）。
 
 ## 自我修正回路
 
@@ -73,7 +81,7 @@
 满足三点的任务才开：**验收全自动、失败能复现、出错能回退**。
 
 ```sh
-scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60
+scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60   # 或 --agent codex / droid
 ```
 
 每轮新会话，只做一小步并提交；由 `scripts/verify` 判定是否完成；连续两轮同样失败或没有进展就停。必须在独立 worktree 里跑。
@@ -90,4 +98,4 @@ scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60
 copier update -a .agent-kit/copier-answers.yml --trust
 ```
 
-升级以 PR 的形式提交（改了判定规则，是高风险改动）。项目自己改过的部分会以冲突的形式出现，逐个确认。
+升级以 {{ pr }} 的形式提交（改了判定规则，是高风险改动）。项目自己改过的部分会以冲突的形式出现，逐个确认。

@@ -2,39 +2,55 @@
 """把 agent-kit 接入一个已有项目。
 
 用法：
-  /workspace/agent-kit/adopt <项目目录> [--ref <模板版本>] [-d 键=值 ...]
+  /workspace/agent-kit/adopt <项目目录> [--ref <模板版本>] [--notes <文件>] [-d 键=值 ...]
 
   -d 会原样传给 copier，例如 -d use_trellis=false -d team_mode=true -d "owners=@alice"。
   不指定 stack 时按项目文件猜（pyproject.toml / *.py → python，package.json → node，否则 other）。
+  不指定 droid 时，项目里有 .factory/ 就给 Droid 也配上 hook。
+  不指定 vcs 时，有 .gitlab-ci.yml 或远端是 GitLab 就按 GitLab 生成（CI 作业、MR 模板、CODEOWNERS、glab），
+  并把 agent-kit 的作业 include 进项目已有的根 .gitlab-ci.yml（会弄坏流水线的情况只写进待人决定，不改）。
+  安装/lint/测试命令、主干分支、Trellis 平台按项目文件探测（-d 给了就以 -d 为准），
+  记进 .agent-kit/copier-answers.yml，scripts/setup、check、verify 直接按它生成。
+  --notes 的内容写进 ADOPT.md 的「人补充的注意事项」：agent 从代码里看不出来的禁区和约定。
 
 做的事：
   1. 检查工作区干净，新建分支 agent-kit-adopt。
   2. 先把模板渲染到临时目录，和项目逐个文件对比，处理冲突：
-     - 项目自己拥有的文件（.gitignore、CLAUDE.md、PR 模板、CODEOWNERS 等）：保留项目的版本
-     - AGENTS.md、.claude/settings.json：先移到 .agent-kit/legacy/，生成后自动合并
+     - 项目自己拥有的文件（.gitignore、CLAUDE.md、PR/MR 模板、CODEOWNERS、根 .gitlab-ci.yml 等）：保留项目的版本
+     - AGENTS.md、.claude/settings.json、.factory/settings.json：先移到 .agent-kit/legacy/，生成后自动合并
      - 其他同名文件（比如项目已有 scripts/check）：移到 .agent-kit/legacy/，交给接入任务处理
   3. 用 copier 生成（Trellis 模式会顺带 trellis init 并合并配置）。
-  4. 写接入任务 .agent-kit/ADOPT.md（Trellis 模式同时建成 Trellis 任务），提交到分支。
+  4. 写接入任务 .agent-kit/ADOPT.md（探测结果、待人决定、人补充的注意事项、步骤；Trellis 模式同时建
+     Trellis 任务，prd.md 指向 ADOPT.md），提交到分支。
 接下来让 agent 按 ADOPT.md 把检查命令、smoke、架构文档对接到项目实际情况。
 """
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+try:
+    import tomllib
+except ImportError:  # Python < 3.11：pyproject 退回到纯文本匹配
+    tomllib = None
+
 KIT = Path(__file__).resolve().parent
 BRANCH = "agent-kit-adopt"
 # 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
 PROJECT_OWNED = {".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
                  ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
-                 "docs/architecture.md", ".trellis/spec/project/architecture.md"}
-MERGED = {"AGENTS.md", ".claude/settings.json"}
+                 ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
+                 ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}
+MERGED = {"AGENTS.md", ".claude/settings.json", ".factory/settings.json"}
+SETTINGS = [".claude/settings.json", ".factory/settings.json"]
 
 
-def run(cmd, cwd=None, check=True, capture=False):
-    r = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture)
+def run(cmd, cwd=None, check=True, capture=False, env=None):
+    r = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture, env=env)
     if check and r.returncode != 0:
         if capture:
             sys.stderr.write(r.stdout + r.stderr)
@@ -51,17 +67,389 @@ def parse_args(argv):
         print(__doc__)
         sys.exit(0)
     proj = Path(argv[0]).resolve()
-    ref, data = None, []
+    ref, data, notes = None, [], None
     i = 1
     while i < len(argv):
         if argv[i] == "--ref":
             ref = argv[i + 1]; i += 2
+        elif argv[i] == "--notes":
+            notes = Path(argv[i + 1]).read_text().strip(); i += 2
         elif argv[i] == "-d":
             data.append(argv[i + 1]); i += 2
         else:
             die(f"未知参数 {argv[i]}")
-    return proj, ref, data
+    return proj, ref, data, notes
 
+
+def git(proj, *args):
+    r = subprocess.run(["git", *args], cwd=proj, text=True, capture_output=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def read(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def ci_commands(proj: Path):
+    """原样摘出 CI 配置里的命令。只做文本扫描，不解析 YAML（不依赖第三方库），宁可多摘不要漏。"""
+    out = []
+
+    def block(path, keys):
+        lines = read(proj / path).splitlines()
+        i = 0
+        while i < len(lines):
+            m = re.match(r"^(\s*)-?\s*(" + keys + r"):\s*(.*)$", lines[i])
+            if not m:
+                i += 1
+                continue
+            indent, rest = len(m.group(1)), m.group(3).strip()
+            i += 1
+            if rest and rest not in ("|", ">", "|-", ">-"):
+                out.append((path, rest.strip("'\"")))
+                continue
+            while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent):
+                s = lines[i].strip()
+                if s and not s.startswith("#"):
+                    out.append((path, s[2:].strip() if s.startswith("- ") else s))
+                i += 1
+
+    if (proj / ".gitlab-ci.yml").exists():
+        block(".gitlab-ci.yml", "script|before_script|after_script")
+    for wf in sorted((proj / ".github/workflows").glob("*.y*ml")):
+        block(wf.relative_to(proj).as_posix(), "run")
+    return out
+
+
+GITLAB_CI = ".gitlab/agent-kit.gitlab-ci.yml"
+
+
+def ci_tags(text: str):
+    """.gitlab-ci.yml 里第一处 tags 的值（行内 [a, b] 或列表）。只做文本扫描。"""
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\s*)tags:\s*(.*)$", ln)
+        if not m:
+            continue
+        rest = m.group(2).split("#")[0].strip()
+        if rest.startswith("["):
+            return [t.strip().strip("'\"") for t in rest.strip("[]").split(",") if t.strip()]
+        out = []
+        for nxt in lines[i + 1:]:
+            s = nxt.strip()
+            if not s or s.startswith("#"):
+                continue
+            if not s.startswith("- "):
+                break
+            out.append(s[2:].split("#")[0].strip().strip("'\""))
+        return out
+    return []
+
+
+def gitlab_include(proj: Path):
+    """把 agent-kit 的作业 include 进项目已有的根 .gitlab-ci.yml。只在不会弄坏流水线时自动改：
+    返回 (是否改了, 说明)。"""
+    p = proj / ".gitlab-ci.yml"
+    text = read(p)
+    if GITLAB_CI in text:
+        return False, "根 `.gitlab-ci.yml` 已经 include 了 agent-kit 的作业"
+    lines = text.splitlines()
+    snippet = f"include:\n  - local: {GITLAB_CI}"
+    st = next((i for i, ln in enumerate(lines) if re.match(r"^stages\s*:", ln)), None)
+    if st is not None:
+        rest = lines[st].split(":", 1)[1].split("#")[0].strip()
+        if rest.startswith("["):
+            stages = [s.strip().strip("'\"") for s in rest.strip("[]").split(",") if s.strip()]
+        else:
+            stages = []
+            for nxt in lines[st + 1:]:
+                s = nxt.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if not s.startswith("- "):
+                    break
+                stages.append(s[2:].split("#")[0].strip().strip("'\""))
+        if "test" not in stages:
+            return False, (f"根 `.gitlab-ci.yml` 定义的 stages（{'、'.join(stages) or '空'}）里没有 `test`，agent-kit 的作业在 `test` 阶段，"
+                           f"直接 include 会让流水线报错。在 stages 里加上 `test`（放在哪由人决定），再加上：\n\n  ```yaml\n  {snippet.replace(chr(10), chr(10) + '  ')}\n  ```")
+    inc = next((i for i, ln in enumerate(lines) if re.match(r"^include\s*:", ln)), None)
+    if inc is None:
+        p.write_text(text.rstrip("\n") + f"\n\n# agent-kit 的 CI 作业（verify、risk），由 agent-kit 管理\n{snippet}\n")
+        return True, "在根 `.gitlab-ci.yml` 末尾加了 include"
+    nxt = next((ln for ln in lines[inc + 1:] if ln.strip() and not ln.strip().startswith("#")), "")
+    m = re.match(r"^(\s+)- ", nxt)
+    if lines[inc].split(":", 1)[1].split("#")[0].strip() == "" and m:
+        lines.insert(inc + 1, f"{m.group(1)}- local: {GITLAB_CI}   # agent-kit 的 CI 作业（verify、risk）")
+        p.write_text("\n".join(lines) + "\n")
+        return True, "在根 `.gitlab-ci.yml` 已有的 include 列表里加了一项"
+    return False, (f"根 `.gitlab-ci.yml` 的 include 不是列表写法，没有自动修改。把 `{GITLAB_CI}` 加进 include：\n\n"
+                   f"  ```yaml\n  {snippet.replace(chr(10), chr(10) + '  ')}\n  ```")
+
+def detect(proj: Path, ans: dict, trellis: bool) -> dict:
+    """按项目文件推断 copier 答案，并收集要写进 ADOPT.md 的探测结果和待人决定的事。
+
+    只给出有依据的推断，每条都带上依据；推断不出来的留空，交给接入任务和人。"""
+    found, todo, hints, data = [], [], [], {}
+    tracked = git(proj, "ls-files").splitlines()
+    names = {Path(t).name for t in tracked}
+
+    # 分支：骨架从哪个分支拉出来，就合回哪个分支
+    start = git(proj, "branch", "--show-current")
+    origin = git(proj, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/")
+    if "default_branch" not in ans:
+        data["default_branch"] = start or origin or "main"
+    base = ans.get("default_branch") or data["default_branch"]
+    found.append(f"分支：接入从 `{start or '(detached)'}` 开始；远端默认分支 `{origin or '(未知)'}`；`default_branch` 记为 `{base}`")
+    if origin and start and origin != start:
+        todo.append(f"**主干分支。** 远端默认分支是 `{origin}`，接入是从 `{start}` 拉出的分支，`default_branch` 记成了 `{base}`"
+                    f"（决定 `scripts/risk` 的默认基线和 CI 的触发分支）。确认 PR/MR 合进哪个分支，改的话同时改"
+                    f" `.agent-kit/copier-answers.yml` 和 `scripts/risk`。")
+
+    # CI 平台
+    remote = git(proj, "remote", "get-url", "origin")
+    team = ans.get("team_mode", "false").lower() in ("true", "1", "yes")
+    root_ci = proj / ".gitlab-ci.yml"
+    gitlab = root_ci.exists() or "gitlab" in remote
+    if "vcs" not in ans:
+        data["vcs"] = "gitlab" if gitlab else "github"
+    vcs = ans.get("vcs") or data["vcs"]
+    wfs = sorted(p.name for p in (proj / ".github/workflows").glob("*.y*ml"))
+    if vcs == "gitlab":
+        found.append("代码托管：GitLab（依据：" + ("有 `.gitlab-ci.yml`" if root_ci.exists() else f"远端 `{remote}`") + "），"
+                     f"agent-kit 的 CI 作业在 `{GITLAB_CI}`，MR 模板 `.gitlab/merge_request_templates/Default.md`")
+        ci_text = read(root_ci)
+        if ci_text:
+            img = re.search(r"^\s*image:\s*[\"']?([^\s\"'#]+)", ci_text, re.M)
+            tags = ci_tags(ci_text)
+            if img and "ci_image" not in ans:
+                data["ci_image"] = img.group(1)
+            if tags and "ci_tags" not in ans:
+                data["ci_tags"] = " ".join(tags)
+            found.append("CI 镜像和 runner：按 `.gitlab-ci.yml` 里第一处 `image`、`tags` 记为 "
+                         f"`{ans.get('ci_image') or data.get('ci_image') or '（模板默认）'}`、`{ans.get('ci_tags') or data.get('ci_tags') or '（不限）'}`"
+                         "（`ci_image`、`ci_tags`）。镜像里要有 git、bash 和项目的安装命令要用的工具，不对就改答案文件")
+        else:
+            found.append("CI：项目还没有 `.gitlab-ci.yml`，生成了一个只 include agent-kit 作业的根文件")
+            if "ci_tags" not in ans:
+                todo.append("**GitLab runner。** 项目原来没有 CI，agent-kit 的作业没设 runner tags、用模板默认镜像。"
+                            "确认项目能用哪个 runner（要 tags 的话改答案文件的 `ci_tags`、`ci_image` 再 `copier update`）。")
+        others = sorted(p.name for p in (proj / ".gitlab/merge_request_templates").glob("*.md") if p.name.lower() != "default.md")
+        if others and not (proj / ".gitlab/merge_request_templates/Default.md").exists():
+            todo.append("**MR 模板。** 项目已有 " + "、".join(f"`{o}`" for o in others) + "，agent-kit 新增的 `Default.md` 会成为新 MR 的默认描述。"
+                        "决定是把 agent-kit 的「验证」「风险」两节并进项目的模板（然后删掉 Default.md），还是保留 Default.md。")
+        if team:
+            first = next((f for f in ("CODEOWNERS", "docs/CODEOWNERS") if (proj / f).exists()), None)
+            if first:
+                todo.append(f"**CODEOWNERS。** 项目已有 `{first}`，GitLab 只用第一个找到的（根目录 → `docs/` → `.gitlab/`），"
+                            f"agent-kit 生成的 `.gitlab/CODEOWNERS` 不会生效。把里面的条目并进 `{first}`，再删掉 `.gitlab/CODEOWNERS`；"
+                            "`scripts/doctor` 检查的是实际生效的那一份。")
+    elif gitlab:
+        found.append(f"CI：GitLab（{'`.gitlab-ci.yml`' if root_ci.exists() else '远端是 GitLab，没有 `.gitlab-ci.yml`'}），但指定了 `vcs={vcs}`")
+        todo.append("**CI 在 GitLab 上。** 指定了 `vcs=github`，生成的 `.github/workflows/agent-kit.yml` 不会运行。"
+                    "去掉 `-d vcs=github` 重新接入可以生成 GitLab 的作业和模板，或者由人决定先不接 CI。")
+    elif wfs:
+        found.append("CI：GitHub Actions（" + "、".join(f"`{w}`" for w in wfs) + "）")
+    else:
+        found.append("CI：没找到 CI 配置" + (f"（远端 `{remote}`）" if remote else "（没有远端）"))
+        todo.append("**项目没有 CI。** agent-kit 生成了 GitHub Actions 的 `agent-kit.yml`；仓库不在 GitHub 上的话，由人决定用什么跑 `scripts/verify`。")
+    if team and not ans.get("owners"):
+        todo.append("**CODEOWNERS 负责人。** 生成时没给 `owners`，`CODEOWNERS` 里是 `@AGENT_KIT_TODO`，要换成真实的用户名或团队。")
+
+    # agent 平台
+    plats = [f for d, f in ((".claude", "--claude"), (".codex", "--codex"), (".factory", "--droid")) if (proj / d).is_dir()]
+    if (proj / ".trellis/.version").exists():
+        found.append(f"Trellis：已安装 {read(proj / '.trellis/.version').strip()}，按已有目录记为平台 " + (" ".join(f"`{p}`" for p in plats) or "（没有）"))
+        if trellis and plats and "trellis_platforms" not in ans:
+            data["trellis_platforms"] = " ".join(plats)
+    elif trellis and plats and "trellis_platforms" not in ans:
+        data["trellis_platforms"] = " ".join(plats)
+        found.append("agent 平台：按已有目录给 Trellis 配置 " + " ".join(plats))
+
+    stack = ans.get("stack", "other")
+    cmds = {}
+    if stack == "python":
+        droid = ans.get("droid", "false").lower() in ("true", "1", "yes")
+        platforms = ans.get("trellis_platforms") or data.get("trellis_platforms") or ("--claude --codex" + (" --droid" if droid else ""))
+        cmds = detect_python(proj, names, trellis, found, hints, todo, platforms)
+    elif stack == "node":
+        cmds = detect_node(proj, found)
+    for k, v in cmds.items():
+        if k not in ans:
+            data[k] = v
+
+    ci = ci_commands(proj)
+    if ci:
+        found.append("CI 里跑的命令（原样摘录）。`scripts/check`、`verify` 没覆盖的，要补上或在报告里说明为什么不需要：\n"
+                     + "\n".join(f"  - `{c}`（{p}）" for p, c in ci[:40]))
+    mk = read(proj / "Makefile")
+    targets = [t for t in re.findall(r"^([A-Za-z][\w-]*):", mk, re.M) if t in ("test", "tests", "lint", "check", "fmt", "format", "typecheck", "build", "ci")]
+    if targets:
+        found.append("Makefile 目标：" + "、".join(f"`make {t}`" for t in targets))
+
+    # 不能随便改的东西：只给线索，原因要人确认
+    sums = [t for t in tracked if re.fullmatch(r"(SHA\d*SUMS|MD5SUMS|checksums?(\.txt)?|.*\.(sha\d+|sha\d+sum|md5))", Path(t).name, re.I)]
+    for s in sums[:10]:
+        hints.append(f"`{Path(s).parent.as_posix() or '.'}/` 下有校验和文件 `{Path(s).name}`：目录内容可能按校验和发布，格式化或改字节会让校验失败")
+    pc = re.search(r"^exclude:\s*(.+)$", read(proj / ".pre-commit-config.yaml"), re.M)
+    if pc:
+        hints.append(f"pre-commit 全局排除：`{pc.group(1).strip()}`")
+    gen = sorted({ln.split()[0] for ln in read(proj / ".gitattributes").splitlines() if "linguist-generated" in ln and ln.split()})
+    if gen:
+        hints.append(".gitattributes 标记为生成的文件：" + "、".join(f"`{g}`" for g in gen))
+    return {"data": data, "found": found, "todo": todo, "hints": hints, "start": start or base, "vcs": vcs}
+
+
+def detect_python(proj, names, trellis, found, hints, todo, platforms):
+    text = read(proj / "pyproject.toml")
+    py = {}
+    if text and tomllib:
+        try:
+            py = tomllib.loads(text)
+        except Exception:
+            py = {}
+    project = py.get("project", {})
+    opt = project.get("optional-dependencies", {})
+    groups = py.get("dependency-groups", {})
+    deps = " ".join(project.get("dependencies", []) + [x for v in opt.values() for x in v]
+                    + [x for v in groups.values() for x in v if isinstance(x, str)])
+    deps += " " + " ".join(read(proj / f) for f in ("requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "requirements/dev.txt"))
+    if not py and text:
+        deps += " " + text
+    tool = py.get("tool", {})
+    precommit = read(proj / ".pre-commit-config.yaml")
+    ci = " ".join(c for _, c in ci_commands(proj))
+
+    def dep(name):
+        return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", deps, re.I) is not None
+
+    if (proj / "uv.lock").exists():
+        run, install, why = "uv run python", "uv sync --all-groups", "有 `uv.lock`"
+    elif (proj / "poetry.lock").exists() or "poetry" in tool:
+        run, install, why = "poetry run python", "poetry install", "有 `poetry.lock` / `[tool.poetry]`"
+    elif (proj / "pdm.lock").exists():
+        run, install, why = "pdm run python", "pdm install", "有 `pdm.lock`"
+    else:
+        run = "python3"
+        extras = [k for k in opt if k in ("dev", "test", "tests", "lint", "testing")]
+        reqdev = next((f for f in ("requirements-dev.txt", "requirements_dev.txt", "requirements/dev.txt") if (proj / f).exists()), None)
+        if extras:
+            install, why = f'python3 -m pip install -e ".[{",".join(extras)}]"', f"`pyproject.toml` 的 `[project.optional-dependencies]` 有 {'、'.join(extras)}，没有 uv/poetry 的锁文件"
+        elif reqdev:
+            install = ("python3 -m pip install -r requirements.txt\n" if (proj / "requirements.txt").exists() else "") + f"python3 -m pip install -r {reqdev}"
+            why = f"有 `{reqdev}`"
+        elif (proj / "requirements.txt").exists():
+            install, why = "python3 -m pip install -r requirements.txt", "有 `requirements.txt`"
+        elif project:
+            install, why = "python3 -m pip install -e .", "`pyproject.toml` 有 `[project]`，没有锁文件和开发依赖"
+        else:
+            install, why = "", "没找到依赖声明"
+    out = {}
+    if install:
+        out["install_cmd"] = install
+    found.append(f"安装：{('`' + install.replace(chr(10), '` + `') + '`') if install else '（推断不出，scripts/setup 用模板默认）'}（依据：{why}）")
+
+    lint, why = [], []
+    ruff = dep("ruff") or "ruff" in tool or (proj / "ruff.toml").exists() or (proj / ".ruff.toml").exists() or "ruff" in precommit
+    if ruff:
+        r = f"{run} -m ruff" if dep("ruff") else ("uvx ruff" if run.startswith("uv") else "ruff")
+        if not dep("ruff"):
+            hints.append("ruff 有配置但不在依赖里：`scripts/setup` 不会安装它，要确认它从哪来、用哪个版本")
+        ex, fex = ruff_excludes(proj, tool, deps, precommit, trellis, todo, platforms)
+        lint.append(f"{r} check {ex}.")
+        why.append("ruff（" + ("依赖" if dep("ruff") else "配置") + "）")
+        if "format" in tool.get("ruff", {}) or "ruff-format" in precommit or "ruff format" in ci:
+            lint.append(f"{r} format --check {fex}.")
+            why.append("ruff format（`[tool.ruff.format]` / pre-commit / CI）")
+    elif dep("flake8"):
+        lint.append(f"{run} -m flake8")
+        why.append("flake8（依赖）")
+    if not any(" format " in x for x in lint) and (dep("black") or "black" in tool):
+        lint.append(f"{run} -m black --check .")
+        why.append("black")
+    rx = [x for k in ("exclude", "extend-exclude") for x in tool.get("ruff", {}).get(k, [])]
+    if not py and text:
+        rx = re.findall(r'"([^"]+)"', next(iter(re.findall(r"^(?:extend-)?exclude\s*=\s*\[([^\]]*)\]", text, re.M)), ""))
+    rx = [x for x in rx if x.strip("/") not in (".trellis", ".claude", ".codex", ".agents", ".factory")]
+    if rx:
+        hints.append("ruff 配置里排除的目录：" + "、".join(f"`{x}`" for x in rx) + "（排除的原因见 pyproject.toml 的注释或提交记录）")
+    if dep("mypy") or "mypy" in tool or (proj / "mypy.ini").exists():
+        hints.append("项目用了 mypy：检查范围由项目配置决定，接入任务要确认怎么调用后加进 `lint_cmd`")
+    out["lint_cmd"] = "\n".join(lint) if lint else "-"
+    found.append("lint：" + (" + ".join(f"`{x}`" for x in lint) + f"（依据：{'、'.join(why)}）" if lint else "没找到 lint 工具，不跑 lint（`lint_cmd: -`），不替项目加 ruff"))
+
+    tdir = next((d for d in ("tests", "test") if any((proj / d).rglob("test*.py"))), None)
+    if dep("pytest") or "pytest" in tool or (proj / "pytest.ini").exists() or "conftest.py" in names:
+        out["test_cmd"], out["test_fast_cmd"] = f"{run} -m pytest -q", f"{run} -m pytest -q -x"
+        found.append(f"测试：pytest（依据：依赖或 pytest 配置）→ `{out['test_cmd']}`")
+    elif tdir or any(proj.glob("test_*.py")):
+        s = f" -s {tdir}" if tdir else ""
+        out["test_cmd"], out["test_fast_cmd"] = f"{run} -m unittest discover{s}", f"{run} -m unittest discover{s} -f"
+        found.append(f"测试：标准库 unittest（依据：有 `{tdir or '.'}/test*.py`，依赖里没有 pytest）→ `{out['test_cmd']}`")
+    else:
+        found.append("测试：没找到测试，`scripts/check`、`verify` 用模板默认（pytest），接入任务要改")
+    return out
+
+
+TRELLIS_DIRS = (".trellis", ".claude", ".codex", ".agents", ".factory")
+
+
+def ruff_excludes(proj, tool, deps, precommit, trellis, todo, platforms):
+    """Trellis 自带的 Python 脚本和 hooks 不按本项目规范检查。项目自己的 ruff 配置已经排除了的就不再加参数，
+    这样生成的命令和项目 CI 一致。ruff format 到 0.17 才支持 --extend-exclude，项目固定了更早的版本时
+    format 不加参数，交给人把目录加进项目配置。"""
+    if not trellis:
+        return "", ""
+    cfg = dict(tool.get("ruff", {}))
+    for f in ("ruff.toml", ".ruff.toml"):
+        if tomllib and (proj / f).exists():
+            try:
+                cfg.update(tomllib.loads(read(proj / f)))
+            except Exception:
+                pass
+    have = {x.strip("/") for k in ("exclude", "extend-exclude") for x in cfg.get(k, [])}
+    # 已装 Trellis 时只有现有目录里的 .py 算数；还没装时，算上 trellis init 会生成的目录
+    coming = set() if (proj / ".trellis/.version").exists() else \
+        {".trellis"} | {d for d, f in ((".claude", "--claude"), (".codex", "--codex"), (".factory", "--droid")) if f in platforms}
+    need = [d for d in TRELLIS_DIRS if d not in have
+            and (d in coming or ((proj / d).is_dir() and any((proj / d).rglob("*.py"))))]
+    if not need:
+        return "", ""
+    flag = f"--extend-exclude {','.join(need)} "
+    m = re.search(r"ruff\s*==\s*(\d+)\.(\d+)", deps) or re.search(r"ruff-pre-commit\s*\n\s*rev:\s*v?(\d+)\.(\d+)", precommit)
+    if m and (int(m.group(1)), int(m.group(2))) < (0, 17):
+        todo.append(f"**ruff 的排除目录。** 项目固定的 ruff {m.group(1)}.{m.group(2)} 的 `ruff format` 不支持 `--extend-exclude`，"
+                    f"`scripts/check` 的格式检查会把 Trellis 自带的 {'、'.join(f'`{d}`' for d in need)} 也算进去。"
+                    f"建议在项目的 ruff 配置 `extend-exclude` 里加上这几个目录（同时改 pre-commit 的 exclude），由人确认。")
+        return flag, ""
+    return flag, flag
+
+
+def detect_node(proj, found):
+    try:
+        pkg = json.loads(read(proj / "package.json") or "{}")
+    except ValueError:
+        pkg = {}
+    scripts = pkg.get("scripts", {})
+    for lock, pm, install in (("pnpm-lock.yaml", "pnpm", "pnpm install --frozen-lockfile"), ("yarn.lock", "yarn", "yarn install --frozen-lockfile"),
+                              ("bun.lock", "bun", "bun install --frozen-lockfile"), ("bun.lockb", "bun", "bun install --frozen-lockfile"),
+                              ("package-lock.json", "npm", "npm ci")):
+        if (proj / lock).exists():
+            break
+    else:
+        lock, pm, install = None, "npm", "npm install"
+    out = {"install_cmd": install}
+    found.append(f"安装：`{install}`（依据：{'有 `' + lock + '`' if lock else '没有锁文件'}）")
+    lint = [f"{pm} run {s}" for s in ("lint", "format:check", "typecheck", "type-check", "check-types") if s in scripts]
+    out["lint_cmd"] = "\n".join(lint) or "-"
+    out["build_cmd"] = f"{pm} run build" if "build" in scripts else "-"
+    t = scripts.get("test", "")
+    if t and "no test specified" not in t:
+        out["test_cmd"] = f"{pm} test"
+    found.append("package.json 的 scripts：" + ("、".join(f"`{s}`" for s in scripts) or "（没有）")
+                 + f"；lint 用 {' + '.join(f'`{x}`' for x in lint) or '（没有）'}，测试 {'`' + out['test_cmd'] + '`' if 'test_cmd' in out else '没有'}")
+    return out
 
 def guess_stack(proj: Path) -> str:
     if (proj / "pyproject.toml").exists() or (proj / "setup.py").exists() or any(proj.glob("*.py")):
@@ -104,7 +492,7 @@ def stash(proj: Path, rel: str, moved: list):
 
 
 def main():
-    proj, ref, data = parse_args(sys.argv[1:])
+    proj, ref, data, notes = parse_args(sys.argv[1:])
     if not (proj / ".git").exists():
         die(f"{proj} 不是 git 仓库的根目录")
     if run(["git", "status", "--porcelain"], cwd=proj, capture=True).stdout.strip():
@@ -119,9 +507,15 @@ def main():
         data.append(f"stack={guess_stack(proj)}")
     if "project_name" not in ans:
         data.append(f"project_name={proj.name}")
+    if "droid" not in ans:
+        data.append(f"droid={'true' if (proj / '.factory').is_dir() else 'false'}")
     ans = answers(data)
     trellis = ans.get("use_trellis", "true").lower() not in ("false", "0", "no")
-    dflags = [x for kv in data for x in ("-d", kv)]
+    facts = detect(proj, ans, trellis)
+    # 探测出的答案走 --data-file（JSON 也是合法 YAML）：多行命令和引号原样保留；-d 给的值优先
+    dfile = Path(tempfile.mkstemp(suffix=".yml")[1])
+    dfile.write_text(json.dumps(facts["data"], ensure_ascii=False))
+    dflags = ["--data-file", str(dfile)] + [x for kv in data for x in ("-d", kv)]
     refflags = ["--vcs-ref", ref] if ref else []
 
     run(["git", "checkout", "-q", "-b", BRANCH], cwd=proj)
@@ -141,7 +535,7 @@ def main():
             kept.append(rel)
         else:
             stash(proj, rel, moved)
-    # Trellis 模式：AGENTS.md、settings.json 不在渲染结果里，但 trellis init 遇到已有文件会跳过
+    # Trellis 模式：AGENTS.md、各平台 settings.json 不在渲染结果里，但 trellis init 遇到已有文件会跳过
     if trellis and not (proj / ".trellis/.version").exists():
         for rel in MERGED:
             if (proj / rel).exists() and rel not in moved:
@@ -158,14 +552,15 @@ def main():
     # 2. 生成
     print("生成 agent-kit 文件……")
     run(["copier", "copy", "--trust", "--defaults", "--overwrite", "-q", *refflags, *dflags, str(KIT), str(proj)], capture=True)
+    dfile.unlink()
 
     # 3. 非 Trellis 模式：在这里合并 settings.json 和 .gitignore（Trellis 模式由 sync-agent-config 做）
     if not trellis:
-        old = proj / ".agent-kit/legacy/.claude/settings.json"
-        if old.exists():
-            cur = proj / ".claude/settings.json"
-            cur.write_text(json.dumps(merge_settings(json.loads(cur.read_text()), json.loads(old.read_text())), ensure_ascii=False, indent=2) + "\n")
-            old.unlink()
+        for rel in SETTINGS:
+            old, cur = proj / ".agent-kit/legacy" / rel, proj / rel
+            if old.exists() and cur.exists():
+                cur.write_text(json.dumps(merge_settings(json.loads(cur.read_text()), json.loads(old.read_text())), ensure_ascii=False, indent=2) + "\n")
+                old.unlink()
         gi = proj / ".gitignore"
         lines = gi.read_text().splitlines() if gi.exists() else []
         add = [x for x in [".agent-kit/ralph/*.log", "__pycache__/"] if x not in lines]
@@ -175,75 +570,143 @@ def main():
         if cm.exists() and not cm.read_text().startswith("@AGENTS.md"):
             cm.write_text("@AGENTS.md\n\n" + cm.read_text())
 
+    # GitLab：项目原有的根 .gitlab-ci.yml 归项目所有（不覆盖），只把 agent-kit 的作业 include 进去
+    if facts["vcs"] == "gitlab" and ".gitlab-ci.yml" in kept:
+        changed, msg = gitlab_include(proj)
+        (facts["found"] if changed or "已经 include" in msg else facts["todo"]).append(
+            msg if changed or "已经 include" in msg else "**CI 的 include。** " + msg)
+
     # 4. 接入任务
     remaining = sorted(str(p.relative_to(proj / ".agent-kit/legacy")) for p in (proj / ".agent-kit/legacy").rglob("*") if p.is_file()) \
         if (proj / ".agent-kit/legacy").exists() else []
     kb = ".trellis/spec/project" if trellis else "docs"
-    adopt_md = render_adopt(proj.name, kb, trellis, remaining, kept)
+    adopt_md = render_adopt(proj.name, kb, trellis, remaining, kept, facts, notes)
     (proj / ".agent-kit/ADOPT.md").write_text(adopt_md)
     if trellis:
+        # 新 checkout 还没登记 Trellis 身份时，task.py 会拒绝建任务
+        env = dict(os.environ)
+        if not (proj / ".trellis/.developer").exists():
+            env.setdefault("TRELLIS_DEVELOPER", git(proj, "config", "user.name") or "agent-kit")
         r = run(["python3", ".trellis/scripts/task.py", "create", "接入 agent-kit", "--slug", "adopt-agent-kit",
                  "--description", "把 agent-kit 的检查、smoke、架构文档对接到本项目的实际情况", "--no-start"],
-                cwd=proj, check=False, capture=True)
+                cwd=proj, check=False, capture=True, env=env)
         tasks = sorted((proj / ".trellis/tasks").glob("*-adopt-agent-kit"))
         if tasks:
-            (tasks[-1] / "prd.md").write_text(adopt_md)
+            (tasks[-1] / "prd.md").write_text(PRD)
         else:
             print("  ! 没能创建 Trellis 任务（" + (r.stderr.strip() or r.stdout.strip())[:200] + "），接入任务见 .agent-kit/ADOPT.md")
 
     run(["git", "add", "-A"], cwd=proj)
     run(["git", "commit", "-q", "--no-verify", "-m", "接入 agent-kit 骨架（接入任务见 .agent-kit/ADOPT.md）"], cwd=proj)
 
-    print(f"\n已在分支 {BRANCH} 上提交 agent-kit 骨架。")
+    print(f"\n已在分支 {BRANCH}（从 {facts['start']} 拉出）上提交 agent-kit 骨架。")
     if kept:
         print("保留了项目自己的：" + "、".join(kept))
     if remaining:
         print("移到 .agent-kit/legacy/ 待处理：" + "、".join(remaining))
+    print("\n探测结果（已写进 .agent-kit/ADOPT.md，命令记在 .agent-kit/copier-answers.yml）：")
+    for f in facts["found"]:
+        print("  - " + f.split("\n")[0])
+    if facts["todo"]:
+        print(f"待人决定：{len(facts['todo'])} 件，见 ADOPT.md「待人决定」")
     print(f"""
-下一步：让 agent 完成接入任务，例如
+交给 agent 之前，先花几分钟看一遍 .agent-kit/ADOPT.md：
+  1. 核对「探测结果」，推断错了直接改；
+  2. 在「人补充的注意事项」里写下 agent 从代码里看不出来的事
+     （哪些目录按校验和发布不能改、哪些接口有外部用户、哪些命令会碰真实设备……）；
+  3. 改完提交：git commit -am "补充接入说明"
+然后让 agent 完成接入任务，例如
   cd {proj}
   claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
-完成后检查：scripts/doctor --strict && scripts/verify，再开 PR 让人看一遍。""")
+  droid exec --auto medium "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
+完成后检查：scripts/doctor --strict && scripts/verify，再开 {'MR' if facts['vcs'] == 'gitlab' else 'PR'} 让人看一遍。""")
 
 
-def render_adopt(name, kb, trellis, remaining, kept):
+PRD = """# 接入 agent-kit
+
+按 `.agent-kit/ADOPT.md` 完成接入。那份文件是这个任务唯一的说明：探测结果、待人决定的事、人补充的注意事项、步骤和完成标准都在里面。人在交给 agent 之前可能改过它，以那份为准，不要在这里另写一份。
+"""
+
+NOTES_PLACEHOLDER = """<!-- 交给 agent 之前，人在这里写 agent 从代码里看不出来、做错了代价很大的事，例如：
+- 哪些目录、文件按校验和或签名发布，任何格式化都不能动
+- 哪些接口、文件格式有外部用户，必须向后兼容
+- 哪些命令会碰真实设备、生产数据或外部账户，测试和 smoke 里不能跑
+- 团队约定但没写进代码的事（发布流程、分支用法）
+没有就留空。 -->"""
+
+
+def render_adopt(name, kb, trellis, remaining, kept, facts, notes):
     legacy = "\n".join(f"  - `.agent-kit/legacy/{r}`" for r in remaining) or "  - （没有）"
     keptl = "、".join(f"`{k}`" for k in kept) or "（没有）"
+    found = "\n".join(f"- {f}" for f in facts["found"])
+    hints = "\n".join(f"- {h}" for h in facts["hints"]) or "- （没找到）"
+    todo = "\n".join(f"- {t}" for t in facts["todo"]) or "- （探测没有发现需要人决定的事；接入中遇到的写在这里）"
+    base = facts["start"]
     return f"""# 接入 agent-kit：{name}
 
-agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`）。默认的检查命令、smoke、架构文档都是通用模板，**还没有对接本项目的实际情况**。这个任务就是做这件事。
+agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，从 `{base}` 拉出）。`scripts/setup`、`check`、`verify` 已按下面的「探测结果」生成；smoke、架构文档还是通用模板，**还没有对接本项目的实际情况**。这个任务就是做这件事。
 
 目标：`scripts/doctor --strict` 和 `scripts/verify` 在本项目上真实地通过，并且能拦下故意引入的错误；项目原有的行为、测试和 CI 一个都不丢。
+
+这份文件是一次性的接入说明。里面长期有效的事实，接入时要落到长期位置（见步骤 10），任务结束后不再维护这份文件。
+
+## 探测结果（adopt 自动生成，待核实）
+
+{found}
+
+可能不能随便改的东西（线索，原因要核实）：
+
+{hints}
+
+## 待人决定
+
+{todo}
+
+## 人补充的注意事项
+
+{notes or NOTES_PLACEHOLDER}
 
 ## 背景
 
 - 保留了项目自己的版本、没有覆盖：{keptl}
 - 和 agent-kit 同名、被移到 `.agent-kit/legacy/` 等你处理的文件：
 {legacy}
-{"- 原来的 `AGENTS.md`、`.claude/settings.json` 已自动合并：原 AGENTS.md 在 `AGENTS.md` 末尾的「原有的项目说明（待整理）」，原 settings 的权限和 hooks 已并入 `.claude/settings.json`。" if trellis else "- 原来的 `AGENTS.md`（如果有）在 `.agent-kit/legacy/AGENTS.md`，需要你把内容并进新的 `AGENTS.md`；原 `.claude/settings.json` 已合并。"}
+{"- 原来的 `AGENTS.md`、`.claude/settings.json`、`.factory/settings.json` 已自动合并：原 AGENTS.md 在 `AGENTS.md` 末尾的「原有的项目说明（待整理）」，原 settings 的权限和 hooks 已并入 Trellis 对应平台的 settings.json（Trellis 没配置的平台，原文件留在 legacy）。" if trellis else "- 原来的 `AGENTS.md`（如果有）在 `.agent-kit/legacy/AGENTS.md`，需要你把内容并进新的 `AGENTS.md`；原 `.claude/settings.json`、`.factory/settings.json`（agent-kit 也生成了的）已合并。"}
+
+## 规则
+
+- 「人补充的注意事项」优先于这份文件里的其他内容，也优先于你从代码里得出的判断。
+- 不要动和接入无关的文件，包括工作区里已有的未跟踪文件。
+- 不要在这个任务里批量格式化或批量修复旧代码。
 
 ## 步骤
 
-1. **摸清项目现状。** 读 README、已有的 CI 配置、构建/包管理文件（Makefile、pyproject、package.json……）、`CLAUDE.md` 和原有的项目说明。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
-2. **对接检查命令。** 改写 `scripts/check`（快）和 `scripts/verify`（全量），让它们调用**项目已经在用**的命令。不要引入项目没有的工具链（比如项目只用标准库 unittest，就不要换成 pytest；项目没用 ruff，就不要默认加 ruff）。`scripts/setup` 也改成项目实际的安装方式。
-3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR 里列出遗留问题。
+1. **核实探测结果。** 读 README、CI 配置、构建/包管理文件、`CLAUDE.md` 和原有的项目说明，逐条核对「探测结果」和「可能不能随便改的东西」。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
+2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，同时改 `.agent-kit/copier-answers.yml` 里对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有），否则 `copier update` 会按旧答案把脚本改回去。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
+3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
 4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
 5. **写架构文档。** 根据代码填 `{kb}/architecture.md`：模块、依赖方向、数据归属、对外契约、核心用户路径。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
 6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 里的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
-7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI workflow 保留；agent-kit 的 CI 是 `.github/workflows/agent-kit.yml`，如果和原有 CI 重复跑同样的测试，在 PR 里说明，由人决定保留哪个。
-8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths`：数据库迁移、对外 API 定义、持久数据格式、鉴权等目录设为 high。
-{"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else ""}
+7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
+8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths`：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
+{"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else "9. （不用 Trellis，跳过。）"}
+10. **把长期事实落到长期位置。** 「探测结果」「可能不能随便改的东西」「人补充的注意事项」里核实过、以后还有效的内容，不能只留在这份文件里：
+    - 不能改的目录和原因、怎么启动、哪些命令不能在测试里跑 → `AGENTS.md` 末尾的「本项目特有的注意事项」
+    - 能机械检查的（比如某目录不能被格式化）→ 写成检查（ruff/pre-commit 的排除、`scripts/doctor` 或测试），并在 `{kb}/code-standards.md` 写明
+    - 高风险目录 → `.agent-kit/risk-paths`
+    - 命令、主干分支 → `.agent-kit/copier-answers.yml`（见步骤 2）
 
 ## 完成标准
 
 - `scripts/doctor --strict` 通过；`scripts/verify` 在 HEAD 上通过。
 - 故意改坏一处核心逻辑，`scripts/verify` 会失败（smoke 或测试拦下），改回后通过。在报告里写明改了什么、哪一步拦下的。
-- 项目原有的测试一个没删、没跳过、断言没放宽（`scripts/risk --base main` 不报"测试被削弱"）；原有的 CI workflow 还在。
+- 项目原有的测试一个没删、没跳过、断言没放宽（`scripts/risk --base {base}` 不报"测试被削弱"）；原有的 CI 还在。
+- CI 里原有的每项检查，要么 `scripts/verify` 也覆盖了，要么在报告里说明为什么不需要。
 - 没有批量改动和接入无关的业务代码。
 - `.agent-kit/legacy/` 已清空删除，`AGENTS.md` 里没有「原有的项目说明（待整理）」。
-- 报告：对接了哪些命令、smoke 覆盖哪条路径、遗留的红色基线、需要人决定的事（例如两套 CI 是否合并、分支保护何时打开）。
+- 「人补充的注意事项」和核实过的线索都已落到步骤 10 的长期位置。
+- 报告：对接了哪些命令、smoke 覆盖哪条路径、遗留的红色基线、「待人决定」每一件的现状和建议。
 """
-
 
 if __name__ == "__main__":
     main()

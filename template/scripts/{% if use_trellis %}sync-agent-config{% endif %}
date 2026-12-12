@@ -4,12 +4,15 @@
 Trellis 和 agent-kit 各自拥有一部分文件，有三处需要合并：
   1. AGENTS.md：Trellis 的 TRELLIS 块 + agent-kit 的 AGENT-KIT 块（来源 .agent-kit/AGENTS.kit.md）
      + 末尾项目自己的说明。只替换 AGENT-KIT 块，其余原样保留。
-  2. .claude/settings.json：保留 Trellis 的 hooks，加上 agent-kit 的 Stop hook 和
-     trellis-check 子 agent 结束时的 SubagentStop hook（都跑 .claude/hooks/stop-check.sh）。
-  3. skills：agent-kit 的 skills 放在 .agents/skills/（Codex 等读），复制一份到 .claude/skills/。
+  2. 各 agent 平台的 settings.json：保留 Trellis 的 hooks，加上 agent-kit 的 hook（都跑 .claude/hooks/stop-check.sh）。
+     - Claude Code（.claude/settings.json）：Stop hook，和 trellis-check 子 agent 结束时的 SubagentStop hook。
+     - Factory Droid（.factory/settings.json）：只加 Stop hook。Droid 的 SubagentStop 输入里没有子 agent
+       类型、matcher 也被忽略，加上会在每个子 agent（包括只读的 research）结束时都拦一次。
+     配了哪些平台按 Trellis 实际生成的文件判断（.trellis/.template-hashes.json），都没有时按 Claude Code 处理。
+  3. skills：agent-kit 的 skills 放在 .agents/skills/（Codex、Droid 直接读），Claude Code 再复制一份到 .claude/skills/。
 另外：CLAUDE.md 第一行确保是 @AGENTS.md；.gitignore 补上 agent-kit 需要的条目。
 
-已有项目接入时（adopt 脚本），项目原来的 AGENTS.md 和 .claude/settings.json 会先移到
+已有项目接入时（adopt 脚本），项目原来的 AGENTS.md、.claude/settings.json、.factory/settings.json 会先移到
 .agent-kit/legacy/，这里把它们合并进来后删除：原 AGENTS.md 的内容放进"原有的项目说明（待整理）"，
 原 settings.json 的权限等设置和 hooks 合并进 Trellis 的 settings.json。
 
@@ -26,10 +29,16 @@ from pathlib import Path
 
 KIT_SKILLS = ["verify", "ship", "retro", "gc"]
 HOOK_CMD = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/stop-check.sh'
+# Droid 的 FACTORY_PROJECT_DIR / CLAUDE_PROJECT_DIR 是当前工作目录，不一定是仓库根
+DROID_HOOK_CMD = '"$(git rev-parse --show-toplevel)"/.claude/hooks/stop-check.sh'
 KIT_HOOKS = {
     "Stop": {"hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 300}]},
     "SubagentStop": {"matcher": "trellis-check", "hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 300}]},
 }
+DROID_KIT_HOOKS = {
+    "Stop": {"hooks": [{"type": "command", "command": DROID_HOOK_CMD, "timeout": 300}]},
+}
+PLATFORMS = {"claude": (".claude", "Claude Code"), "droid": (".factory", "Droid")}
 START, END = "<!-- AGENT-KIT:START -->", "<!-- AGENT-KIT:END -->"
 NOTES = """
 ## 本项目特有的注意事项
@@ -88,24 +97,36 @@ def merge_settings(base: dict, old: dict) -> dict:
     return base
 
 
-def settings() -> None:
-    path = root / ".claude/settings.json"
+def platforms() -> set[str]:
+    """Trellis 配置了哪些有 hooks 的平台。以 Trellis 记录的生成文件为准，没有记录时看目录。"""
+    hashes = root / ".trellis/.template-hashes.json"
+    found: set[str] = set()
+    try:
+        files = json.loads(hashes.read_text()).get("hashes", {})
+        found = {p for p, (d, _) in PLATFORMS.items() if any(f.startswith(d + "/") for f in files)}
+    except (OSError, ValueError, AttributeError):
+        found = {p for p, (d, _) in PLATFORMS.items() if (root / d / "settings.json").exists()}
+    return found or {"claude"}
+
+
+def settings(rel: str, kit_hooks: dict, cmd: str) -> None:
+    path = root / rel
     data = json.loads(path.read_text()) if path.exists() else {}
-    old = legacy / ".claude/settings.json"
+    old = legacy / rel
     if old.exists() and not check_only:
         data = merge_settings(data, json.loads(old.read_text()))
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         old.unlink()
-        print("  已合并：原 .claude/settings.json → Trellis 的 settings.json")
+        print(f"  已合并：原 {rel} → Trellis 的 settings.json")
     hooks = data.setdefault("hooks", {})
     if "SessionStart" not in hooks:
-        problems.append(".claude/settings.json 里没有 Trellis 的 SessionStart hook（trellis update 可以恢复）")
+        problems.append(f"{rel} 里没有 Trellis 的 SessionStart hook（trellis update 可以恢复）")
     changed = False
-    for event, entry in KIT_HOOKS.items():
+    for event, entry in kit_hooks.items():
         entries = hooks.setdefault(event, [])
-        if not any(HOOK_CMD == h.get("command") for e in entries for h in e.get("hooks", [])):
-            problems.append(f".claude/settings.json 缺少 agent-kit 的 {event} hook")
+        if not any(cmd == h.get("command") for e in entries for h in e.get("hooks", [])):
+            problems.append(f"{rel} 缺少 agent-kit 的 {event} hook")
             entries.append(entry)
             changed = True
     if changed and not check_only:
@@ -152,9 +173,13 @@ def gitignore() -> None:
             path.write_text("\n".join(lines + ["", "# agent-kit"] + missing).lstrip("\n") + "\n")
 
 
+active = platforms()
 agents_md()
-settings()
-skills()
+if "claude" in active:
+    settings(".claude/settings.json", KIT_HOOKS, HOOK_CMD)
+    skills()
+if "droid" in active:
+    settings(".factory/settings.json", DROID_KIT_HOOKS, DROID_HOOK_CMD)
 claude_md()
 gitignore()
 if check_only:

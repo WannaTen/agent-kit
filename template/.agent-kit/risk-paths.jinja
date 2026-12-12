@@ -13,6 +13,7 @@ high .trellis/*
 high .codex/*
 high .agents/*
 high .claude/*
+high .factory/*
 {% endif -%}
 # smoke 随功能增长，按测试处理（删检查会被识别为削弱测试），不按判定规则处理
 low scripts/smoke
@@ -21,11 +22,14 @@ high AGENTS.md
 high CLAUDE.md
 {% if not use_trellis %}high docs/code-standards.md
 {% endif %}high scripts/*
-high .github/*
-high .agent-kit/*
+{% if vcs == "gitlab" %}high .gitlab/*
+high .gitlab-ci.yml
+{% else %}high .github/*
+{% endif %}high .agent-kit/*
 high .githooks/*
 high .claude/settings.json
 high .claude/hooks/*
+high .factory/settings.json
 # 共享契约和持久数据（按项目修改）
 high *migrations/*
 high *schema*

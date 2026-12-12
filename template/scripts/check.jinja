@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 快检查：每次改完都跑。目标是几十秒内给出反馈。
 # 全量的、慢的检查放在 scripts/verify 和 CI。
+# 命令来自 .agent-kit/copier-answers.yml（lint_cmd、test_fast_cmd）；要换命令，两处一起改。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -8,18 +9,29 @@ step() { echo "==> $*"; }
 
 step "harness 自检"
 scripts/doctor
-{% if stack == "python" %}
+{%- set fast = test_fast_cmd or test_cmd %}
+{%- if lint_cmd and lint_cmd != "-" %}
+step "lint"
+{{ lint_cmd | trim }}
+{%- elif lint_cmd == "-" %}
+{%- elif stack == "python" %}
 step "ruff lint"
 uvx ruff check {{ ruff_exclude }}.
 step "ruff format --check"
 uvx ruff format --check {{ ruff_exclude }}.
-step "pytest（遇到第一个失败就停）"
-uv run pytest -q -x
 {%- elif stack == "node" %}
 step "lint"
 npm run lint --if-present
 step "typecheck"
 npm run typecheck --if-present
+{%- endif %}
+{%- if fast %}
+step "测试（遇到第一个失败就停）"
+{{ fast | trim }}
+{%- elif stack == "python" %}
+step "pytest（遇到第一个失败就停）"
+uv run pytest -q -x
+{%- elif stack == "node" %}
 step "test"
 npm test --silent
 {%- else %}

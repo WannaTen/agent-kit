@@ -13,6 +13,10 @@ fails=0; warns=0
 fail() { echo "  ✗ $*" >&2; fails=$((fails+1)); }
 warn() { if [ $strict = 1 ]; then fail "$*"; else echo "  ! $*" >&2; warns=$((warns+1)); fi; }
 
+# agent-kit 自己装的脚本。项目原有的 scripts/ 文件（库、工具脚本）不在其列：
+# 它们该不该可执行由项目决定，agent-kit 不替它判断。
+kit_scripts="scripts/check scripts/verify scripts/smoke scripts/risk scripts/doctor scripts/setup scripts/ralph .githooks/pre-push .claude/hooks/stop-check.sh{% if use_trellis %} scripts/sync-agent-config{% endif %}"
+
 max_lines=${AGENT_KIT_AGENTS_MAX_LINES:-{% if use_trellis %}130{% else %}100{% endif %}}
 
 # 1. 入口文件
@@ -22,7 +26,7 @@ else
   n=$(wc -l < AGENTS.md)
   [ "$n" -le "$max_lines" ] || fail "AGENTS.md 有 $n 行，超过 $max_lines 行。把细节移到 docs/，这里只留目录"
   # AGENTS.md 里用反引号引用的仓库路径必须存在
-  grep -oE '`(docs|scripts|\.agents|\.github|\.trellis|loops)/[^` ]*`' AGENTS.md | tr -d '`' | sort -u | while read -r p; do
+  grep -oE '`(docs|scripts|\.agents|\.github|\.gitlab|\.trellis|loops)/[^` ]*`' AGENTS.md | tr -d '`' | sort -u | while read -r p; do
     [ -e "${p%/}" ] || echo "  ✗ AGENTS.md 引用的 $p 不存在"
   done | { grep . >&2 && exit 1 || exit 0; } || fails=$((fails+1))
 fi
@@ -51,6 +55,9 @@ if [ -L .claude/skills ]; then
 else
   fail ".claude/skills 应是指向 ../.agents/skills 的符号链接（运行：ln -s ../.agents/skills .claude/skills）"
 fi
+{%- if droid %}
+grep -q 'hooks/stop-check.sh' .factory/settings.json 2>/dev/null || fail ".factory/settings.json 缺少 agent-kit 的 Stop hook（Droid 结束前跑 scripts/check）"
+{%- endif %}
 for d in .agents/skills/*/; do
 {%- endif %}
   s="$d/SKILL.md"
@@ -59,11 +66,23 @@ for d in .agents/skills/*/; do
 done
 
 # 4. 脚本可执行
-for f in scripts/* .githooks/* .claude/hooks/*.sh; do
-  [ -f "$f" ] && [ ! -x "$f" ] && fail "$f 不可执行（chmod +x $f）"
+for f in $kit_scripts; do
+  [ -f "$f" ] && [ ! -x "$f" ] && fail "${f} 不可执行（chmod +x ${f}）"
 done
 
-# 5. 偶发失败的写法：pipefail 下 `命令 | grep -q`，grep 找到就退出，前面的命令写入失败（curl 报 23、
+# 5. 容易出错的写法
+# 5a. 变量名后面紧跟中文时，macOS 自带的 bash 3.2 会把多字节字符一起读成变量名，set -u 下
+#     整个脚本以 unbound variable 挂掉。加上花括号就没问题。
+for f in $kit_scripts; do
+  [ -f "$f" ] || continue
+  head -1 "$f" | grep -q '^#!.*sh' || continue
+  # LC_ALL=C：按字节判断。UTF-8 区域下 [^ -~] 按排序规则解释，会把 " 等 ASCII 字符也算进去
+  LC_ALL=C grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[^ -~]' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | while IFS= read -r l; do
+    echo "  ✗ ${f}:${l%%:*} 变量名后紧跟中文，macOS 的 bash 3.2 下会读成另一个变量名（set -u 直接挂）。改写成 \${变量名}" >&2; echo x
+  done | grep -q x && fails=$((fails+1))
+done
+
+# 5b. 偶发失败的写法：pipefail 下 `命令 | grep -q`，grep 找到就退出，前面的命令写入失败（curl 报 23、
 #    其他命令收到 SIGPIPE），整条管道随机判失败。先把输出存进变量再 grep。
 for f in scripts/smoke scripts/check scripts/verify; do
   [ -f "$f" ] || continue
@@ -75,18 +94,36 @@ done
 
 # 6. 初始化是否完成
 grep -q 'AGENT_KIT_SMOKE_TODO' scripts/smoke && warn "scripts/smoke 还没写（初始化必做项）"
+{%- if vcs == "gitlab" %}
+# GitLab 只认根目录的 .gitlab-ci.yml：没有 include agent-kit 的作业，verify 和 risk 就不会在 MR 上跑
+if [ ! -f .gitlab-ci.yml ]; then
+  fail "缺少 .gitlab-ci.yml（agent-kit 的 CI 作业靠它 include {{ ci_file }}）"
+elif ! grep -qE '^[^#]*{{ ci_file | replace(".", "\\.") }}' .gitlab-ci.yml; then
+  warn ".gitlab-ci.yml 没有 include {{ ci_file }}，agent-kit 的 verify、risk 不会在 MR 上运行"
+fi
+{%- endif %}
 if [ -z "${CI:-}" ] && [ "$(git config core.hooksPath)" != ".githooks" ]; then
   echo "  ! git hooks 未启用，运行 scripts/setup" >&2; warns=$((warns+1))
 fi
 {%- if team_mode %}
 
 # 7. 多人模式：规则和共享契约要有所有者
-if [ ! -f .github/CODEOWNERS ]; then
-  fail "多人模式需要 .github/CODEOWNERS"
+{%- if vcs == "gitlab" %}
+# GitLab 依次查找根目录、docs/、.gitlab/ 下的 CODEOWNERS，只用第一个找到的，检查的也是它
+co=""
+for f in CODEOWNERS docs/CODEOWNERS .gitlab/CODEOWNERS; do
+  [ -f "$f" ] && { co=$f; break; }
+done
+{%- else %}
+co=.github/CODEOWNERS
+[ -f "$co" ] || co=""
+{%- endif %}
+if [ -z "$co" ]; then
+  fail "多人模式需要 {{ codeowners }}"
 else
-  grep -q 'AGENT_KIT_TODO' .github/CODEOWNERS && warn ".github/CODEOWNERS 还没填负责人"
-  for p in /AGENTS.md /scripts/ /.github/ /{{ kb }}/code-standards.md{% if use_trellis %} /.trellis/workflow.md{% endif %}; do
-    grep -qE "^${p}[[:space:]]" .github/CODEOWNERS || fail ".github/CODEOWNERS 没有覆盖 $p"
+  grep -q 'AGENT_KIT_TODO' "$co" && warn "${co} 还没填负责人"
+  for p in /AGENTS.md /scripts/ /{{ '.gitlab' if vcs == 'gitlab' else '.github' }}/ /{{ kb }}/code-standards.md{% if use_trellis %} /.trellis/workflow.md{% endif %}; do
+    grep -qE "^${p}[[:space:]]" "$co" || fail "${co} 没有覆盖 $p"
   done
 fi
 {%- endif %}

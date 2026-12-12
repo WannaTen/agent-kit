@@ -19,13 +19,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-{%- if stack == "python" %}
+{%- if stack == "python" and (not install_cmd or install_cmd.startswith("uv ")) %}
       - uses: astral-sh/setup-uv@v6
+{%- elif stack == "python" %}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"   # 项目固定了 Python 版本的话，改成那个版本
+{%- if install_cmd.startswith("poetry ") or install_cmd.startswith("pdm ") %}
+      - run: python3 -m pip install {{ install_cmd.split()[0] }}
+{%- endif %}
 {%- elif stack == "node" %}
+{%- set pm = install_cmd.split()[0] if install_cmd.strip() else "npm" %}
+{%- if pm == "pnpm" %}
+      - uses: pnpm/action-setup@v4
+{%- elif pm == "bun" %}
+      - uses: oven-sh/setup-bun@v2
+{%- endif %}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+{%- if pm in ("npm", "pnpm", "yarn") and install_cmd != "npm install" %}
+          cache: {{ pm }}
+{%- endif %}
 {%- else %}
       # TODO: 安装语言环境
 {%- endif %}

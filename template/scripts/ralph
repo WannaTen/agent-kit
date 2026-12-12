@@ -2,7 +2,7 @@
 # 有上限的 Ralph loop：每轮用干净上下文让 agent 推进同一个任务，
 # 由 scripts/verify（而不是 agent 自己说）判断是否完成。
 #
-# 用法：scripts/ralph <任务文件> [--agent claude|codex] [--rounds N] [--minutes M]
+# 用法：scripts/ralph <任务文件> [--agent claude|codex|droid] [--rounds N] [--minutes M]
 #
 # 只在满足这三点的任务上用：验收全自动、失败能复现、出错能回退。
 # 必须在独立 worktree 里跑，不要在别人（或别的会话）正在用的 checkout 里跑。
@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
     *) task="$1"; shift ;;
   esac
 done
-[ -f "$task" ] || { echo "用法：scripts/ralph <任务文件> [--agent claude|codex] [--rounds N] [--minutes M]" >&2; exit 2; }
+[ -f "$task" ] || { echo "用法：scripts/ralph <任务文件> [--agent claude|codex|droid] [--rounds N] [--minutes M]" >&2; exit 2; }
 
 if [ -n "${RALPH_AGENT_CMD:-}" ]; then
   cmd=$RALPH_AGENT_CMD
@@ -35,7 +35,8 @@ else
   case "$agent" in
     claude) cmd='claude -p --permission-mode acceptEdits --allowedTools "Bash(scripts/*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"' ;;
     codex)  cmd='codex exec --full-auto -' ;;
-    *) echo "不支持的 agent：$agent（可设置 RALPH_AGENT_CMD）" >&2; exit 2 ;;
+    droid)  cmd='droid exec --auto medium -f /dev/stdin' ;;
+    *) echo "不支持的 agent：${agent}（可设置 RALPH_AGENT_CMD）" >&2; exit 2 ;;
   esac
 fi
 
@@ -80,7 +81,7 @@ PROMPT
 )
   printf '%s\n' "$prompt" | bash -c "$cmd" >>"$log" 2>&1
   agent_rc=$?
-  [ $agent_rc -ne 0 ] && echo "agent 退出码 $agent_rc（见 $log）" | tee -a "$log"
+  [ $agent_rc -ne 0 ] && echo "agent 退出码 ${agent_rc}（见 ${log}）" | tee -a "$log"
   git add "$progress" 2>/dev/null; git diff --cached --quiet || git commit -qm "ralph: 更新 $name 进度（第 $i 轮）"
 
   if [ "$(git rev-parse HEAD)" = "$before" ]; then no_commit=$((no_commit+1)); else no_commit=0; fi
@@ -88,7 +89,7 @@ PROMPT
   verify_out=$(scripts/verify 2>&1); vrc=$?
   verify_out=$(tail -40 <<<"$verify_out")
   status=$(grep -m1 -oE 'STATUS: *(continue|complete|blocked)' "$progress" | awk '{print $2}')
-  echo "verify 退出码 $vrc，进度 STATUS=$status" | tee -a "$log"
+  echo "verify 退出码 ${vrc}，进度 STATUS=$status" | tee -a "$log"
 
   if [ $vrc -eq 0 ] && [ "$status" = complete ]; then echo "完成：verify 通过，agent 报告 complete"; exit 0; fi
   [ "$status" = blocked ] && { echo "agent 报告 blocked，见 $progress"; exit 4; }
@@ -100,5 +101,5 @@ PROMPT
     [ $same_fail -ge 1 ] && { echo "连续 2 轮同样的失败，停止。需要换复现方式、补上下文或改验收，而不是继续重跑"; exit 4; }
   fi
 done
-echo "轮数用完（$rounds），未完成。进度见 $progress，日志见 $log"
+echo "轮数用完（${rounds}），未完成。进度见 ${progress}，日志见 $log"
 exit 3

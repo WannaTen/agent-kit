@@ -1,19 +1,29 @@
 ---
 name: ship
-description: 把完成的改动提交成 PR 时使用：同步主干、全量验证、风险判断、写 PR 描述。用户说"提 PR""发出去""合进去"时加载。
+description: 把完成的改动提交成 {{ pr }} 时使用：同步主干、全量验证、风险判断、写 {{ pr }} 描述。用户说"提 PR""提 MR""发出去""合进去"时加载。
 ---
 
-# 提交 PR
+# 提交 {{ pr }}
 {% if use_trellis %}
 Trellis 的流程到本地提交和 `finish-work` 为止，ship 接着把它送进主干。
 {% endif %}
 1. **同步主干**：`git fetch origin && git rebase origin/{{ default_branch }}`。有冲突就解决后重跑检查。
 2. **全量验证**：先按 `verify` skill 验证。rebase 之后必须重新跑 `scripts/verify`，旧的通过结果作废。
 3. **风险判断**：跑 `scripts/risk`。
-   - 高风险（改了判定规则、共享契约、持久数据，或测试被削弱）：在 PR 描述里单独说明为什么必须这样改、怎么验证的。
+   - 高风险（改了判定规则、共享契约、持久数据，或测试被削弱）：在 {{ pr }} 描述里单独说明为什么必须这样改、怎么验证的。
    - 测试被削弱：确认是有意改变旧行为。不是的话，恢复测试、修实现。
-   - 改动太大：考虑拆成几个能独立验收、独立回退的 PR。
+   - 改动太大：考虑拆成几个能独立验收、独立回退的 {{ pr }}。
 4. **自查 diff**：`git diff origin/{{ default_branch }}...HEAD`。检查有没有调试代码、无关改动、硬编码、本应写进 `{{ kb }}/architecture.md` 或 {% if use_trellis %}spec{% else %}`docs/decisions/`{% endif %} 的内容。
-5. **开 PR**：`gh pr create`，描述按 `.github/pull_request_template.md` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
+{%- if vcs == "gitlab" %}
+5. **开 MR**：描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出，{% if team_mode %}关联认领的 issue（`Closes #号`），{% endif %}写进一个文件（例如 `/tmp/mr.md`）。然后：
+   ```sh
+   git push -u origin HEAD
+   glab mr create --target-branch {{ default_branch }} --title "<标题>" --description-file /tmp/mr.md --push=false --yes
+   ```
+   MR 已经存在、只改描述：`glab mr update <号> --description-file /tmp/mr.md`。没有 `glab` 时，可以用 `git push -o merge_request.create -o merge_request.target={{ default_branch }} -o merge_request.title="<标题>" origin HEAD` 建 MR，但 push option 写不了多行描述，要到网页上按模板补全。
+6. **等 CI**：`glab mr view <号> -F json` 看 `head_pipeline.status`，或在 MR 页面看流水线。`agent-kit-verify`、`agent-kit-risk` 和项目自己的作业都要绿。CI 红了就修，不要说"跟我的改动无关"，除非你确认主干最新版本上也是红的，并且已经报告。
+{%- else %}
+5. **开 PR**：`gh pr create`，描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
 6. **等 CI**：`gh pr checks --watch`。CI 红了就修，不要说"跟我的改动无关"，除非你确认主干最新版本上也是红的，并且已经报告。
+{%- endif %}
 7. **评审意见**：每条要么修，要么回复为什么不修。评审和修复最多来回 3 轮，还没收敛就交给人。

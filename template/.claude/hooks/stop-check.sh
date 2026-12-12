@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude Code Stop hook：agent 想结束这一轮时，如果代码有变化，先跑 scripts/check。
+# Stop hook（Claude Code 和 Factory Droid 共用，输入格式相同）：agent 想结束这一轮时，如果代码有变化，先跑 scripts/check。
 # 不通过就把失败输出喂回给 agent（exit 2），让它继续修。
 # - 没有改动（纯问答、只读，且没有不在主干上的提交）时不跑
 # - 同一份代码已经通过过一次就不重复跑
@@ -11,7 +11,8 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 event=$(grep -oE '"hook_event_name" *: *"[A-Za-z]+"' <<<"$input" | grep -oE '[A-Za-z]+"$' | tr -d '"')
 agent=$(grep -oE '"agent_type" *: *"[^"]+"' <<<"$input" | sed 's/.*: *"//; s/"$//')
 log="$(git rev-parse --git-dir)/agent-kit-hooks.log"
-trap 'echo "$(date "+%F %T") ${event:-?}${agent:+($agent)} exit=$?" >> "$log"' EXIT
+# 先存 $?：后面的 $(date) 会把它覆盖成 0
+trap 'rc=$?; echo "$(date "+%F %T") ${event:-?}${agent:+($agent)} exit=$rc" >> "$log"' EXIT
 grep -qE '"stop_hook_active" *: *true' <<<"$input" && exit 0
 
 state="$(git rev-parse --git-dir)/agent-kit-last-check"

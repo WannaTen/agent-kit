@@ -23,13 +23,21 @@ _skip_if_exists:
   - ".github/CODEOWNERS"
   - ".github/pull_request_template.md"
   - ".github/ISSUE_TEMPLATE/task.md"
+  - ".gitlab/CODEOWNERS"
+  - ".gitlab/merge_request_templates/Default.md"
+  - ".gitlab/issue_templates/task.md"
+  - ".gitlab-ci.yml"
   - "{{ kb }}/architecture.md"
 _exclude:
   - "_partials"
   - "copier.yml"
   - ".git"
 _tasks:
-  - command: "chmod +x scripts/* .githooks/* .claude/hooks/*.sh 2>/dev/null || true"
+  # 只动 agent-kit 自己装的文件：已有项目接入时不改项目原有 scripts/ 文件的权限
+  - command: >-
+      for f in scripts/check scripts/verify scripts/smoke scripts/risk scripts/doctor scripts/setup
+      scripts/ralph scripts/sync-agent-config .githooks/pre-push .claude/hooks/stop-check.sh;
+      do [ -f "$f" ] && chmod +x "$f"; done 2>/dev/null || true
   - command: "mkdir -p .claude && [ -e .claude/skills ] || ln -s ../.agents/skills .claude/skills"
     when: "{{ not use_trellis }}"
   - command: "git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b {{ default_branch }}"
@@ -69,7 +77,7 @@ team_mode:
 
 owners:
   type: str
-  help: 规则和共享契约的负责人（GitHub 用户名或团队，空格分隔，如 @alice @org/core）
+  help: 规则和共享契约的负责人（GitHub/GitLab 用户名或团队，空格分隔，如 @alice @org/core）
   default: ""
   when: "{{ team_mode }}"
 
@@ -78,10 +86,15 @@ use_trellis:
   help: 用 Trellis 管任务和规划（PRD、设计、实现/检查子 agent、工作日志），agent-kit 管检查、门禁和复盘
   default: true
 
+droid:
+  type: bool
+  help: 也配置 Factory Droid（.factory/settings.json 里的 Stop hook；Trellis 模式下 trellis init 会加上 --droid）
+  default: false
+
 trellis_platforms:
   type: str
-  help: Trellis 要配置的 agent 平台（trellis init 的参数，例如 --claude --codex --dsh）
-  default: "--claude --codex"
+  help: Trellis 要配置的 agent 平台（trellis init 的参数，例如 --claude --codex --droid --dsh）
+  default: "--claude --codex{{ ' --droid' if droid else '' }}"
   when: "{{ use_trellis }}"
 
 trellis_version:
@@ -99,10 +112,92 @@ kb:
 ruff_exclude:
   type: str
   help: ruff 不检查的目录（Trellis 自带的脚本和 hooks 由 Trellis 维护，不按本项目规范检查）
-  default: "{{ '--extend-exclude .trellis,.claude,.codex,.agents ' if use_trellis else '' }}"
+  default: "{{ '--extend-exclude .trellis,.claude,.codex,.agents,.factory ' if use_trellis else '' }}"
   when: false
 
 default_branch:
   type: str
   help: 主干分支名
   default: main
+
+# 下面几条命令留空时按 stack 生成默认命令。已有项目接入时由 adopt 按项目文件探测后填入，
+# 记在答案文件里，copier update 时脚本按同样的命令重新生成，不会退回默认值。
+# 多条命令每行一条；填 - 表示这个项目没有这一项（不跑默认命令）。
+install_cmd:
+  type: str
+  help: 安装依赖的命令（scripts/setup 用；留空按技术栈默认）
+  default: ""
+  multiline: true
+
+lint_cmd:
+  type: str
+  help: lint、格式、类型检查的命令（scripts/check 和 verify 都跑；留空按技术栈默认，- 表示没有）
+  default: ""
+  multiline: true
+
+test_cmd:
+  type: str
+  help: 全部测试的命令（scripts/verify 用；留空按技术栈默认）
+  default: ""
+  multiline: true
+
+test_fast_cmd:
+  type: str
+  help: 快速测试的命令，遇到第一个失败就停（scripts/check 用；留空用全部测试的命令）
+  default: ""
+  multiline: true
+
+build_cmd:
+  type: str
+  help: 构建命令（scripts/verify 用；留空按技术栈默认，- 表示没有）
+  default: ""
+  multiline: true
+
+# 放在命令之后：ci_image 的默认值要看 install_cmd
+vcs:
+  type: str
+  help: 代码托管平台（决定 CI、PR/MR 模板、CODEOWNERS 的位置和 skills 里用 gh 还是 glab）
+  choices:
+    GitHub: github
+    GitLab: gitlab
+  default: github
+
+ci_image:
+  type: str
+  help: GitLab CI 作业用的镜像（要有 git 和 bash；项目的 runner 拉不到默认镜像时改成能拉到的）
+  default: >-
+    {%- if stack == "python" and (not install_cmd or install_cmd.startswith("uv ")) -%}ghcr.io/astral-sh/uv:python3.12-bookworm
+    {%- elif stack == "python" -%}python:3.12
+    {%- elif stack == "node" -%}node:22
+    {%- else -%}buildpack-deps:bookworm{%- endif -%}
+  when: "{{ vcs == 'gitlab' }}"
+
+ci_tags:
+  type: str
+  help: GitLab CI 作业的 runner tags（空格分隔；留空表示不限）
+  default: ""
+  when: "{{ vcs == 'gitlab' }}"
+
+pr:
+  type: str
+  help: 合并请求的叫法（自动计算）
+  default: "{{ 'MR' if vcs == 'gitlab' else 'PR' }}"
+  when: false
+
+pr_template:
+  type: str
+  help: PR/MR 模板的位置（自动计算）
+  default: "{{ '.gitlab/merge_request_templates/Default.md' if vcs == 'gitlab' else '.github/pull_request_template.md' }}"
+  when: false
+
+codeowners:
+  type: str
+  help: agent-kit 生成的 CODEOWNERS 位置（自动计算）
+  default: "{{ '.gitlab/CODEOWNERS' if vcs == 'gitlab' else '.github/CODEOWNERS' }}"
+  when: false
+
+ci_file:
+  type: str
+  help: agent-kit 的 CI 配置文件（自动计算）
+  default: "{{ '.gitlab/agent-kit.gitlab-ci.yml' if vcs == 'gitlab' else '.github/workflows/agent-kit.yml' }}"
+  when: false

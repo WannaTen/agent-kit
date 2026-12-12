@@ -1,0 +1,7 @@
+# 本仓库的 CI。agent-kit 的作业（verify、risk）在 .gitlab/agent-kit.gitlab-ci.yml，由 agent-kit 管理；
+# 这个文件归项目所有，项目自己的作业写在这里。
+stages:
+  - test
+
+include:
+  - local: .gitlab/agent-kit.gitlab-ci.yml

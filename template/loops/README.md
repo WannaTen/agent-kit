@@ -27,6 +27,7 @@ git worktree add ../<项目>-loops origin/main
 ```sh
 claude -p "无人值守。使用 retro skill 复盘自上次以来的改动，升级以 PR 形式提交" --permission-mode acceptEdits
 codex exec --full-auto "无人值守。按 .agents/skills/gc/SKILL.md 做一次清理，每类问题一个 PR"
+droid exec --auto medium "无人值守。使用 gc skill 做一次清理，每类问题一个 PR"
 ```
 
 无人值守的 loop 开出的 PR，和人开的一样走 `scripts/risk` 和 CI。多人项目里要给每个 loop 指定一位负责人，处理它开出的 PR。

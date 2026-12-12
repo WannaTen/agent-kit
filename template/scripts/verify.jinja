@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 全量验证：宣布完成前、开 PR 前跑；CI 也只跑这一个入口。
+# 全量验证：宣布完成前、开 {{ pr }} 前跑；CI 也只跑这一个入口。
 # 本地和 CI 用同一个命令，结果才可比。
+# 命令来自 .agent-kit/copier-answers.yml（lint_cmd、build_cmd、test_cmd）；要换命令，两处一起改。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -9,18 +10,34 @@ started=$(date +%s)
 
 step "harness 自检（严格模式）"
 scripts/doctor --strict
-{% if stack == "python" %}
+{%- if lint_cmd and lint_cmd != "-" %}
+step "lint"
+{{ lint_cmd | trim }}
+{%- elif lint_cmd == "-" %}
+{%- elif stack == "python" %}
 step "ruff lint + format"
 uvx ruff check {{ ruff_exclude }}.
 uvx ruff format --check {{ ruff_exclude }}.
-step "全部测试"
-uv run pytest -q
 {%- elif stack == "node" %}
 step "lint + typecheck"
 npm run lint --if-present
 npm run typecheck --if-present
+{%- endif %}
+{%- if build_cmd and build_cmd != "-" %}
+step "build"
+{{ build_cmd | trim }}
+{%- elif build_cmd == "-" %}
+{%- elif stack == "node" %}
 step "build"
 npm run build --if-present
+{%- endif %}
+{%- if test_cmd %}
+step "全部测试"
+{{ test_cmd | trim }}
+{%- elif stack == "python" %}
+step "全部测试"
+uv run pytest -q
+{%- elif stack == "node" %}
 step "全部测试"
 npm test --silent
 {%- else %}
