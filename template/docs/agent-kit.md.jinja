@@ -13,6 +13,7 @@
 | 入口 | `AGENTS.md`（`CLAUDE.md` 导入它） | 所有 agent 的目录{% if use_trellis %}：上面是 Trellis 块，中间是 AGENT-KIT 块（来源 `.agent-kit/AGENTS.kit.md`），末尾是项目自己的说明{% else %}，≤100 行{% endif %} |
 | 知识 | `{{ kb }}/architecture.md`、`{{ kb }}/code-standards.md`、{% if use_trellis %}`{{ kb }}/verification.md`、`.trellis/spec/` 其他层{% else %}`docs/decisions/`{% endif %}、`LESSONS.md` | 写下来的才算数，对话里的不算 |
 | 判定 | `scripts/check`（快）、`scripts/verify`（全量）、`scripts/smoke`、`scripts/risk`、`scripts/doctor` | 本地和 CI 用同一套命令 |
+| 参数和升级 | `scripts/kit`、`.agent-kit/copier-answers.yml` | 改命令、分支等参数，升级 agent-kit |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh`{% if use_trellis %}（Claude Code 的主会话 Stop 和 trellis-check 子 agent 结束时都会跑；Droid 只在主会话 Stop 时跑，由 `.factory/settings.json` 调用）{% elif droid %}（Claude Code 和 Droid 的 Stop hook 都调用它，分别配在 `.claude/settings.json`、`.factory/settings.json`）{% endif %} | 让错误早点暴露；不是最终判定 |
 | 最终判定 | `{{ ci_file }}`{% if vcs == "gitlab" %}（根目录 `.gitlab-ci.yml` include 它）+ 保护分支和「流水线必须成功」{% else %} + 分支保护{% endif %} | 只有 CI 绿的能进主干 |
 {% if use_trellis %}| 任务流程 | `.trellis/workflow.md`、`.trellis/tasks/`、`trellis-*` skills 和子 agent | 规划 → 实现 → 检查 → 沉淀 spec → 提交 → finish-work |
@@ -24,7 +25,7 @@
 ## 初始化验收（新项目必做）
 
 - [ ] `scripts/setup` 能在干净 checkout 上跑通
-- [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（{% if lint_cmd or test_cmd %}按 `.agent-kit/copier-answers.yml` 里的命令生成{% else %}默认命令按 {{ stack }} 生成{% endif %}；要换命令，改答案文件里的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd` 再 `copier update`，或者两处一起改）
+- [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（{% if lint_cmd or test_cmd %}按 `.agent-kit/copier-answers.yml` 里的命令生成{% else %}默认命令按 {{ stack }} 生成{% endif %}；要换命令，用 `scripts/kit set`，见下面「改命令和其他参数」）
 - [ ] `scripts/smoke` 从真实入口走通一条核心用户路径；**故意改坏核心逻辑，smoke 会失败**
 - [ ] `{{ kb }}/architecture.md` 写了模块、依赖方向、数据归属、对外契约{% if use_trellis %}
 - [ ] 做完 Trellis 的 `00-bootstrap-guidelines` 任务：把 `.trellis/spec/` 里用不到的层删掉，用得到的按项目实际写（不要留通用模板）
@@ -32,7 +33,7 @@
 - [ ] 用 Droid 的话：确认 Trellis 配了 Droid（`.factory/` 存在{% if use_trellis %}，没有就 `trellis init --droid`，再 `scripts/setup`{% endif %}），在 Droid 里 `/hooks` 的 Effective 页能看到 agent-kit 的 Stop hook
 - [ ] `.agent-kit/risk-paths` 按本项目调整了高风险路径
 {%- if vcs == "gitlab" %}
-- [ ] 根目录 `.gitlab-ci.yml` 里有 `include: - local: {{ ci_file }}`，定义了 `stages` 的话包含 `test`；`agent-kit-verify`、`agent-kit-risk` 能被项目的 runner 接走（镜像 `{{ ci_image }}`{% if ci_tags %}，tags `{{ ci_tags }}`{% endif %}，不对就改答案文件的 `ci_image`、`ci_tags` 再 `copier update`）
+- [ ] 根目录 `.gitlab-ci.yml` 里有 `include: - local: {{ ci_file }}`，定义了 `stages` 的话包含 `test`；`agent-kit-verify`、`agent-kit-risk` 能被项目的 runner 接走（镜像 `{{ ci_image }}`{% if ci_tags %}，tags `{{ ci_tags }}`{% endif %}，不对就用 `scripts/kit set ci_image=… ci_tags=…` 改）
 - [ ] 推到 GitLab：设置 → 仓库 → 保护分支里 `{{ default_branch }}` 只允许通过 MR 合并；设置 → 合并请求里勾选「流水线必须成功」{% if team_mode %}；保护分支开启「需要代码所有者批准」（GitLab 付费版功能，免费版靠 MR 审批人工把关）{% endif %}
 - [ ] 建一个 `allow-test-weakening` 标签（`scripts/risk` 从 MR 的标签里读它。标签在流水线创建时读取：加标签后要新建一条流水线，重试旧作业看不到新标签）
 - [ ] 提一个故意失败的 MR（比如删掉一条断言），确认 CI 会拦下
@@ -92,10 +93,28 @@ scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60   # 或 --agen
 
 **agent-kit**：
 {% endif %}
-本项目由 Copier 模板生成，答案记录在 `.agent-kit/copier-answers.yml`。模板改进后：
+本项目由 Copier 模板生成，答案记录在 `.agent-kit/copier-answers.yml`。模板改进后，先提交手上的改动，再：
 
 ```sh
-copier update -a .agent-kit/copier-answers.yml --trust
+scripts/kit upgrade              # 升级到最新发布的版本（模板的最新 git 标签）；--ref <版本> 指定版本或提交
 ```
 
-升级以 {{ pr }} 的形式提交（改了判定规则，是高风险改动）。项目自己改过的部分会以冲突的形式出现，逐个确认。
+它包住的是 `copier update -a .agent-kit/copier-answers.yml --trust --defaults`（新加的参数取默认值，之后可以用 `scripts/kit set` 改），跑完列出改动的文件和留下的冲突标记。
+
+升级以 {{ pr }} 的形式提交（改了判定规则，是高风险改动）。项目自己改过的部分会以冲突的形式出现，逐个确认；漏掉的冲突标记 `scripts/doctor` 会报出来。
+
+## 改命令和其他参数
+
+`scripts/setup`、`check`、`verify`{% if vcs == "gitlab" %}和 CI 作业{% endif %}按 `.agent-kit/copier-answers.yml` 里的答案生成（`install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`、`default_branch`{% if vcs == "gitlab" %}、`ci_image`、`ci_tags`{% endif %} 等）。要改其中的值，先提交手上的改动（工作区不干净时会拒绝），再：
+
+```sh
+scripts/kit show                                   # 看当前的值
+scripts/kit set test_cmd="uv run pytest -q tests"
+# 多条命令每行一条；- 表示没有这一项；一次可以改多个
+scripts/kit set lint_cmd="$(printf '%s\n' 'uvx ruff check .' 'uv run mypy src')" build_cmd=-
+```
+
+`scripts/kit set` 只改答案，不顺带升级模板（包住的是 `copier update -a .agent-kit/copier-answers.yml --trust --defaults --vcs-ref=:current: -d 键=值`）。改完核对 `git diff`，再跑 `scripts/doctor`，然后提交。
+
+- **不要手改答案文件。** Copier 会把手改后的值当成旧答案，生成的脚本一行都不变，命令也不报错。
+- **不要只改 `scripts/check`、`verify` 里的命令。** 答案文件和脚本对不上以后，下次用 `scripts/kit set` 改这一项时，Copier 会在脚本里留下 `<<<<<<<` 冲突标记，`scripts/doctor` 会报出来。

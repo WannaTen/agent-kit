@@ -1,0 +1,71 @@
+# 给 agent 的安装说明
+
+人对你说「按这份文件给 <项目> 装 agent-kit」时，照下面做。这份文件所在的目录就是 agent-kit，下面记作 `$KIT`（用绝对路径）。
+
+agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.md`、`scripts/check`、`verify`、`smoke`、`risk`、`doctor`、git hooks、agent 的 Stop hook、skills、CI。装完以后，你和其他 agent 在这个项目里都要遵守生成的 `AGENTS.md`。
+
+## 1. 先看清楚是哪种情况
+
+在项目目录里看（目录不存在就是情况 A）：
+
+| 情况 | 怎么判断 | 用什么装 |
+|---|---|---|
+| A. 新项目 | 目录不存在、是空的，或者只有 `.git`、README 这类还没有代码的文件 | `copier copy`（第 3 节） |
+| B. 已有项目 | 是 git 仓库，里面已经有代码或配置 | `$KIT/adopt`（第 4 节） |
+| C. 已经装过 | 有 `.agent-kit/copier-answers.yml` | 不要再装。改参数用 `scripts/kit set`，升级用 `scripts/kit upgrade` |
+| D. 有代码但不是 git 仓库 | 有代码，没有 `.git` | 停下来问人：要不要先 `git init` 并把现有代码提交一次 |
+
+## 2. 只问人这几件事，一次问完
+
+下面的都有默认值。人已经说了的不要再问；人说「你看着办」或者是无人值守运行，就全用默认值，并在报告里写明用了哪些默认值。
+
+- **几个人开发**（`team_mode`，默认 `false`）。多人的话，还要负责人的 GitHub/GitLab 用户名（`owners`，例如 `@alice @org/core`）。
+- **代码放在哪**（`vcs`，`github` 或 `gitlab`）。情况 B 不用问，adopt 会按 `.gitlab-ci.yml` 和远端地址判断。
+- **新项目的技术栈**（`stack`：`python`、`node` 或 `other`）。情况 B 不用问，adopt 会按项目文件判断。
+- **用不用 Trellis**（`use_trellis`，默认 `false`）。只有人提到 Trellis，或者项目里已经有 `.trellis/` 时才相关；已经有的话 adopt 会自动组合，不用问。
+- **用不用 Factory Droid**（`droid`）。情况 B 不用问，项目有 `.factory/` 时 adopt 会自动打开。
+
+不要问检查命令。情况 B 由 adopt 按项目文件探测；情况 A 按技术栈生成默认命令，以后用 `scripts/kit set` 改。
+
+需要的工具：`copier`（没有就请人运行 `uv tool install copier`，或经人同意后你来装）、`git`、`python3`；Python 项目要 `uv`；Trellis 模式要 `node`（`npx`）。
+
+## 3. 情况 A：新项目
+
+```sh
+copier copy --trust --defaults -d project_name=<名字> -d stack=<python|node|other> [其他 -d 键=值] "$KIT" <项目目录>
+cd <项目目录>
+git init -b main                  # 已经是 git 仓库就跳过
+# Python：uv init --package --name <名字> . && uv add --dev pytest
+# Node：  npm init -y
+scripts/setup
+```
+
+不加 `--vcs-ref` 时用 agent-kit 最新发布的版本（最新的 git 标签）；人要你用最新提交时加 `--vcs-ref HEAD`（adopt 是 `--ref HEAD`）。
+
+然后按生成的 `docs/agent-kit.md`「初始化验收」做能在本地做的几项：
+
+1. 项目已经有一条能用的用户路径（哪怕只是 `--help`）：写 `scripts/smoke`，从真实入口走一遍，并故意改坏一处确认 smoke 会失败。还没有任何功能：smoke 留到第一个功能做完，在报告里写明。
+2. 写 `docs/architecture.md`（Trellis 模式在 `.trellis/spec/project/architecture.md`）。还没有代码时只写打算怎么分模块，标明是计划。
+3. `scripts/doctor`；能做到的话 `scripts/doctor --strict && scripts/verify`。
+4. 提交：`git add -A && git commit -m "接入 agent-kit"`。
+
+## 4. 情况 B：已有项目
+
+1. 工作区要干净。有未提交的改动时，不要自己 stash、提交或丢掉，问人怎么处理。
+2. 运行 `$KIT/adopt <项目目录> [-d 键=值 ...]`。它会从当前分支新建 `agent-kit-adopt` 分支，生成骨架并提交，写好接入任务 `.agent-kit/ADOPT.md`。失败时项目不会有任何改动，按报错修好原因后重跑。
+3. **交给人看一眼，再开始接入任务。** 把 ADOPT.md 的「探测结果」和「待人决定」摘给人，问：有没有 agent 从代码里看不出来的禁区（按校验和发布的目录、有外部用户的接口、会碰真实设备或生产数据的命令）。人的回答写进「人补充的注意事项」并提交。无人值守运行时跳过这一步，在报告里写明没有经人确认。
+4. 按 `.agent-kit/ADOPT.md` 的步骤完成接入，以它的「完成标准」为准。
+
+## 5. 不要做的事
+
+- 不要推送、不要开 PR/MR、不要改 GitHub/GitLab 上的设置，除非人明确要你做。分支保护、必需检查、`allow-test-weakening` 标签这些平台设置列在 `docs/agent-kit.md` 里，交给人。
+- 不要为了让检查通过去删测试、放宽断言、批量格式化或批量修改业务代码。
+- 不要手改 `.agent-kit/copier-answers.yml`，改参数用 `scripts/kit set`。
+- 不要改 `$KIT` 里的任何文件。
+
+## 6. 完成后报告
+
+- 是哪种情况，用了哪些参数（哪些是人给的，哪些是默认值）。
+- `scripts/doctor --strict` 和 `scripts/verify` 的结果（贴最后几行）。没有通过的，原因是什么。
+- smoke 走的是哪条路径，故意改坏时是哪一步拦下的；还没写 smoke 的话说明原因。
+- 还要人做的事：「待人决定」里没解决的、平台设置、`doctor` 的警告。

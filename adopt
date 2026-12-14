@@ -4,7 +4,8 @@
 用法：
   /workspace/agent-kit/adopt <项目目录> [--ref <模板版本>] [--notes <文件>] [-d 键=值 ...]
 
-  -d 会原样传给 copier，例如 -d use_trellis=false -d team_mode=true -d "owners=@alice"。
+  -d 会原样传给 copier，例如 -d use_trellis=true -d team_mode=true -d "owners=@alice"。
+  不指定 use_trellis 时，项目已装 Trellis（有 .trellis/.version）就用组合模式、不重新安装，否则不用 Trellis。
   不指定 stack 时按项目文件猜（pyproject.toml / *.py → python，package.json → node，否则 other）。
   不指定 droid 时，项目里有 .factory/ 就给 Droid 也配上 hook。
   不指定 vcs 时，有 .gitlab-ci.yml 或远端是 GitLab 就按 GitLab 生成（CI 作业、MR 模板、CODEOWNERS、glab），
@@ -204,8 +205,8 @@ def detect(proj: Path, ans: dict, trellis: bool) -> dict:
     found.append(f"分支：接入从 `{start or '(detached)'}` 开始；远端默认分支 `{origin or '(未知)'}`；`default_branch` 记为 `{base}`")
     if origin and start and origin != start:
         todo.append(f"**主干分支。** 远端默认分支是 `{origin}`，接入是从 `{start}` 拉出的分支，`default_branch` 记成了 `{base}`"
-                    f"（决定 `scripts/risk` 的默认基线和 CI 的触发分支）。确认 PR/MR 合进哪个分支，改的话同时改"
-                    f" `.agent-kit/copier-answers.yml` 和 `scripts/risk`。")
+                    f"（决定 `scripts/risk` 的默认基线和 CI 的触发分支）。确认 PR/MR 合进哪个分支，要改的话提交后运行"
+                    f" `scripts/kit set default_branch=<分支>`。")
 
     # CI 平台
     remote = git(proj, "remote", "get-url", "origin")
@@ -229,12 +230,12 @@ def detect(proj: Path, ans: dict, trellis: bool) -> dict:
                 data["ci_tags"] = " ".join(tags)
             found.append("CI 镜像和 runner：按 `.gitlab-ci.yml` 里第一处 `image`、`tags` 记为 "
                          f"`{ans.get('ci_image') or data.get('ci_image') or '（模板默认）'}`、`{ans.get('ci_tags') or data.get('ci_tags') or '（不限）'}`"
-                         "（`ci_image`、`ci_tags`）。镜像里要有 git、bash 和项目的安装命令要用的工具，不对就改答案文件")
+                         "（`ci_image`、`ci_tags`）。镜像里要有 git、bash 和项目的安装命令要用的工具，不对就用 `scripts/kit set ci_image=…` 改（见 `docs/agent-kit.md`「改命令和其他参数」）")
         else:
             found.append("CI：项目还没有 `.gitlab-ci.yml`，生成了一个只 include agent-kit 作业的根文件")
             if "ci_tags" not in ans:
                 todo.append("**GitLab runner。** 项目原来没有 CI，agent-kit 的作业没设 runner tags、用模板默认镜像。"
-                            "确认项目能用哪个 runner（要 tags 的话改答案文件的 `ci_tags`、`ci_image` 再 `copier update`）。")
+                            "确认项目能用哪个 runner（要 tags 的话用 `scripts/kit set ci_tags=… ci_image=…` 改，见 `docs/agent-kit.md`「改命令和其他参数」）。")
         others = sorted(p.name for p in (proj / ".gitlab/merge_request_templates").glob("*.md") if p.name.lower() != "default.md")
         if others and not (proj / ".gitlab/merge_request_templates/Default.md").exists():
             todo.append("**MR 模板。** 项目已有 " + "、".join(f"`{o}`" for o in others) + "，agent-kit 新增的 `Default.md` 会成为新 MR 的默认描述。"
@@ -260,9 +261,21 @@ def detect(proj: Path, ans: dict, trellis: bool) -> dict:
     # agent 平台
     plats = [f for d, f in ((".claude", "--claude"), (".codex", "--codex"), (".factory", "--droid")) if (proj / d).is_dir()]
     if (proj / ".trellis/.version").exists():
-        found.append(f"Trellis：已安装 {read(proj / '.trellis/.version').strip()}，按已有目录记为平台 " + (" ".join(f"`{p}`" for p in plats) or "（没有）"))
-        if trellis and plats and "trellis_platforms" not in ans:
-            data["trellis_platforms"] = " ".join(plats)
+        have = read(proj / ".trellis/.version").strip()
+        if not trellis:
+            found.append(f"Trellis：项目已安装 {have}，但指定了 `use_trellis=false`，agent-kit 按不用 Trellis 生成")
+            todo.append("**已有 Trellis。** 指定了 `use_trellis=false`，agent-kit 的规则块、hooks 不会合进 Trellis 的 AGENTS.md 和 settings，"
+                        "两套说明各管各的。去掉 `-d use_trellis=false` 重新接入可以自动组合。")
+        else:
+            found.append(f"Trellis：项目已安装 {have}，自动用 Trellis 组合模式（不重新安装），按已有目录记为平台 "
+                         + (" ".join(f"`{p}`" for p in plats) or "（没有）"))
+            if plats and "trellis_platforms" not in ans:
+                data["trellis_platforms"] = " ".join(plats)
+            want = trellis_version()
+            if want and have != want:
+                todo.append(f"**Trellis 版本。** 项目装的是 Trellis {have}，agent-kit 是按 {want} 测试的。"
+                            "`scripts/sync-agent-config` 合并的 AGENTS.md 标记块、settings.json 结构在不同版本间可能不同："
+                            f"核对合并结果（`scripts/doctor --strict`），决定是否把项目的 Trellis 升到 {want}（`npx @mindfoldhq/trellis@{want} update`）。")
     elif trellis and plats and "trellis_platforms" not in ans:
         data["trellis_platforms"] = " ".join(plats)
         found.append("agent 平台：按已有目录给 Trellis 配置 " + " ".join(plats))
@@ -498,7 +511,7 @@ def main():
     if run(["git", "status", "--porcelain"], cwd=proj, capture=True).stdout.strip():
         die("工作区有未提交的改动，先提交或暂存再接入")
     if (proj / ".agent-kit/copier-answers.yml").exists():
-        die("这个项目已经接入过 agent-kit，升级用：copier update -a .agent-kit/copier-answers.yml --trust")
+        die("这个项目已经接入过 agent-kit，升级用 scripts/kit upgrade，改参数用 scripts/kit set 键=值")
     if run(["git", "rev-parse", "--verify", "-q", BRANCH], cwd=proj, check=False, capture=True).returncode == 0:
         die(f"分支 {BRANCH} 已存在")
 
@@ -509,8 +522,10 @@ def main():
         data.append(f"project_name={proj.name}")
     if "droid" not in ans:
         data.append(f"droid={'true' if (proj / '.factory').is_dir() else 'false'}")
+    if "use_trellis" not in ans:
+        data.append(f"use_trellis={'true' if (proj / '.trellis/.version').exists() else 'false'}")
     ans = answers(data)
-    trellis = ans.get("use_trellis", "true").lower() not in ("false", "0", "no")
+    trellis = ans.get("use_trellis", "false").lower() in ("true", "1", "yes")
     facts = detect(proj, ans, trellis)
     # 探测出的答案走 --data-file（JSON 也是合法 YAML）：多行命令和引号原样保留；-d 给的值优先
     dfile = Path(tempfile.mkstemp(suffix=".yml")[1])
@@ -518,14 +533,95 @@ def main():
     dflags = ["--data-file", str(dfile)] + [x for kv in data for x in ("-d", kv)]
     refflags = ["--vcs-ref", ref] if ref else []
 
-    run(["git", "checkout", "-q", "-b", BRANCH], cwd=proj)
-
-    # 1. 渲染到临时目录，找出冲突
+    # 1. 渲染到临时目录，找出冲突（不碰项目）
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "render"
-        run(["copier", "copy", "--trust", "--defaults", "--skip-tasks", "-q", *refflags, *dflags, str(KIT), str(out)], capture=True)
+        r = run(["copier", "copy", "--trust", "--defaults", "--skip-tasks", "-q", *refflags, *dflags, str(KIT), str(out)],
+                check=False, capture=True)
+        if r.returncode != 0:
+            dfile.unlink(missing_ok=True)
+            sys.stderr.write(r.stdout + r.stderr)
+            die("渲染模板失败，项目没有任何改动")
         rendered = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() or p.is_symlink())
+    # 工作区干净时，项目里存在却没被跟踪的只能是被忽略的文件。它们不会出现在下面的 worktree 里，
+    # 切换分支时又会被 git 直接覆盖，所以先停下来交给人处理。
+    tracked = set(git_z(proj, "ls-files"))
+    hidden = sorted({rel for rel in [*rendered, *MERGED] if (proj / rel).exists() and rel not in tracked})
+    if hidden:
+        dfile.unlink(missing_ok=True)
+        die("这些文件在项目里存在，但没有被 git 跟踪（多半被 .gitignore 忽略了），adopt 不知道该保留还是替换："
+            + "、".join(hidden) + "。先提交、移走或删掉它们，再接入")
 
+    # 2. 在临时 worktree 里生成和提交。任何一步失败都整体撤销：项目目录不动，分支删掉，可以直接重跑
+    wt_root = Path(tempfile.mkdtemp(prefix="agent-kit-adopt-"))
+    wt = wt_root / proj.name
+    run(["git", "worktree", "add", "-q", "-b", BRANCH, str(wt), "HEAD"], cwd=proj, capture=True)
+    try:
+        moved, kept, remaining = build(wt, proj.name, trellis, rendered, facts, notes, dfile, dflags, refflags)
+    except BaseException as e:
+        run(["git", "worktree", "remove", "--force", str(wt)], cwd=proj, check=False, capture=True)
+        run(["git", "branch", "-D", BRANCH], cwd=proj, check=False, capture=True)
+        shutil.rmtree(wt_root, ignore_errors=True)
+        dfile.unlink(missing_ok=True)
+        sys.stderr.write(f"adopt 失败，已撤销：项目目录没有改动，分支 {BRANCH} 已删除。修好原因后可以重跑。\n")
+        if isinstance(e, SystemExit):
+            raise
+        die(f"{type(e).__name__}: {e}")
+
+    # 3. 切到新分支。trellis init 等生成的、被 git 忽略的本地文件（例如 .trellis/.developer）一并带回项目目录
+    hold = wt_root / "ignored"
+    for rel in git_z(wt, "ls-files", "--others", "--ignored", "--exclude-standard"):
+        if (wt / rel).is_file() and not (proj / rel).exists():
+            (hold / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wt / rel, hold / rel)
+    run(["git", "worktree", "remove", "--force", str(wt)], cwd=proj, capture=True)
+    if run(["git", "checkout", "-q", BRANCH], cwd=proj, check=False, capture=True).returncode != 0:
+        die(f"骨架已提交到分支 {BRANCH}，但切换分支失败。运行 git checkout {BRANCH} 查看原因")
+    if hold.exists():
+        for p in hold.rglob("*"):
+            dst = proj / p.relative_to(hold)
+            if p.is_file() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, dst)
+    shutil.rmtree(wt_root, ignore_errors=True)
+
+    print(f"\n已在分支 {BRANCH}（从 {facts['start']} 拉出）上提交 agent-kit 骨架。")
+    if kept:
+        print("保留了项目自己的：" + "、".join(kept))
+    if remaining:
+        print("移到 .agent-kit/legacy/ 待处理：" + "、".join(remaining))
+    print("\n探测结果（已写进 .agent-kit/ADOPT.md，命令记在 .agent-kit/copier-answers.yml）：")
+    for f in facts["found"]:
+        print("  - " + f.split("\n")[0])
+    if facts["todo"]:
+        print(f"待人决定：{len(facts['todo'])} 件，见 ADOPT.md「待人决定」")
+    print(f"""
+交给 agent 之前，先花几分钟看一遍 .agent-kit/ADOPT.md：
+  1. 核对「探测结果」，推断错了直接改；
+  2. 在「人补充的注意事项」里写下 agent 从代码里看不出来的事
+     （哪些目录按校验和发布不能改、哪些接口有外部用户、哪些命令会碰真实设备……）；
+  3. 改完提交：git commit -am "补充接入说明"
+然后让 agent 完成接入任务，例如
+  cd {proj}
+  claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
+  droid exec --auto medium "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
+完成后检查：scripts/doctor --strict && scripts/verify，再开 {'MR' if facts['vcs'] == 'gitlab' else 'PR'} 让人看一遍。""")
+
+
+def trellis_version() -> str:
+    """模板固定的 Trellis 版本（copier.yml 里 trellis_version 的默认值）。"""
+    m = re.search(r"^trellis_version:\n(?:\s+.*\n)*?\s+default:\s*\"?([^\"\n]+)", read(KIT / "copier.yml"), re.M)
+    return m.group(1).strip() if m else ""
+
+
+def git_z(cwd: Path, *args):
+    """git 列文件命令的结果（-z 分隔，中文等路径不会被转义）。"""
+    r = run(["git", *args, "-z"], cwd=cwd, check=False, capture=True)
+    return [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
+
+
+def build(proj, name, trellis, rendered, facts, notes, dfile, dflags, refflags):
+    """在 proj（临时 worktree）里处理冲突文件、生成、写接入任务并提交。返回 (moved, kept, remaining)。"""
     moved, kept = [], []
     for rel in rendered:
         target = proj / rel
@@ -549,17 +645,20 @@ def main():
         shutil.rmtree(proj / ".claude/skills")
         moved.append(".claude/skills/*（已移到 .agents/skills/）")
 
-    # 2. 生成
     print("生成 agent-kit 文件……")
     run(["copier", "copy", "--trust", "--defaults", "--overwrite", "-q", *refflags, *dflags, str(KIT), str(proj)], capture=True)
-    dfile.unlink()
+    dfile.unlink(missing_ok=True)
 
-    # 3. 非 Trellis 模式：在这里合并 settings.json 和 .gitignore（Trellis 模式由 sync-agent-config 做）
+    # 非 Trellis 模式：在这里合并 settings.json 和 .gitignore（Trellis 模式由 sync-agent-config 做）
     if not trellis:
         for rel in SETTINGS:
             old, cur = proj / ".agent-kit/legacy" / rel, proj / rel
             if old.exists() and cur.exists():
-                cur.write_text(json.dumps(merge_settings(json.loads(cur.read_text()), json.loads(old.read_text())), ensure_ascii=False, indent=2) + "\n")
+                try:
+                    merged = merge_settings(json.loads(cur.read_text()), json.loads(old.read_text()))
+                except ValueError as e:
+                    die(f"原来的 {rel} 不是合法的 JSON（{e}），没法自动合并。改成合法 JSON 后重跑")
+                cur.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n")
                 old.unlink()
         gi = proj / ".gitignore"
         lines = gi.read_text().splitlines() if gi.exists() else []
@@ -576,11 +675,11 @@ def main():
         (facts["found"] if changed or "已经 include" in msg else facts["todo"]).append(
             msg if changed or "已经 include" in msg else "**CI 的 include。** " + msg)
 
-    # 4. 接入任务
+    # 接入任务
     remaining = sorted(str(p.relative_to(proj / ".agent-kit/legacy")) for p in (proj / ".agent-kit/legacy").rglob("*") if p.is_file()) \
         if (proj / ".agent-kit/legacy").exists() else []
     kb = ".trellis/spec/project" if trellis else "docs"
-    adopt_md = render_adopt(proj.name, kb, trellis, remaining, kept, facts, notes)
+    adopt_md = render_adopt(name, kb, trellis, remaining, kept, facts, notes)
     (proj / ".agent-kit/ADOPT.md").write_text(adopt_md)
     if trellis:
         # 新 checkout 还没登记 Trellis 身份时，task.py 会拒绝建任务
@@ -598,28 +697,7 @@ def main():
 
     run(["git", "add", "-A"], cwd=proj)
     run(["git", "commit", "-q", "--no-verify", "-m", "接入 agent-kit 骨架（接入任务见 .agent-kit/ADOPT.md）"], cwd=proj)
-
-    print(f"\n已在分支 {BRANCH}（从 {facts['start']} 拉出）上提交 agent-kit 骨架。")
-    if kept:
-        print("保留了项目自己的：" + "、".join(kept))
-    if remaining:
-        print("移到 .agent-kit/legacy/ 待处理：" + "、".join(remaining))
-    print("\n探测结果（已写进 .agent-kit/ADOPT.md，命令记在 .agent-kit/copier-answers.yml）：")
-    for f in facts["found"]:
-        print("  - " + f.split("\n")[0])
-    if facts["todo"]:
-        print(f"待人决定：{len(facts['todo'])} 件，见 ADOPT.md「待人决定」")
-    print(f"""
-交给 agent 之前，先花几分钟看一遍 .agent-kit/ADOPT.md：
-  1. 核对「探测结果」，推断错了直接改；
-  2. 在「人补充的注意事项」里写下 agent 从代码里看不出来的事
-     （哪些目录按校验和发布不能改、哪些接口有外部用户、哪些命令会碰真实设备……）；
-  3. 改完提交：git commit -am "补充接入说明"
-然后让 agent 完成接入任务，例如
-  cd {proj}
-  claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
-  droid exec --auto medium "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
-完成后检查：scripts/doctor --strict && scripts/verify，再开 {'MR' if facts['vcs'] == 'gitlab' else 'PR'} 让人看一遍。""")
+    return moved, kept, remaining
 
 
 PRD = """# 接入 agent-kit
@@ -682,7 +760,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 ## 步骤
 
 1. **核实探测结果。** 读 README、CI 配置、构建/包管理文件、`CLAUDE.md` 和原有的项目说明，逐条核对「探测结果」和「可能不能随便改的东西」。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
-2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，同时改 `.agent-kit/copier-answers.yml` 里对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有），否则 `copier update` 会按旧答案把脚本改回去。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
+2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，先提交，再用 `scripts/kit set test_cmd=\"…\"` 改对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有；写法见 `docs/agent-kit.md`「改命令和其他参数」）。不要手改答案文件（不会生效），也不要只改脚本（答案和脚本对不上，以后会冲突）。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
 3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
 4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
 5. **写架构文档。** 根据代码填 `{kb}/architecture.md`：模块、依赖方向、数据归属、对外契约、核心用户路径。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
@@ -694,7 +772,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
     - 不能改的目录和原因、怎么启动、哪些命令不能在测试里跑 → `AGENTS.md` 末尾的「本项目特有的注意事项」
     - 能机械检查的（比如某目录不能被格式化）→ 写成检查（ruff/pre-commit 的排除、`scripts/doctor` 或测试），并在 `{kb}/code-standards.md` 写明
     - 高风险目录 → `.agent-kit/risk-paths`
-    - 命令、主干分支 → `.agent-kit/copier-answers.yml`（见步骤 2）
+    - 命令、主干分支 → 用 `scripts/kit set` 写进 `.agent-kit/copier-answers.yml`（见步骤 2）
 
 ## 完成标准
 
@@ -704,7 +782,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 - CI 里原有的每项检查，要么 `scripts/verify` 也覆盖了，要么在报告里说明为什么不需要。
 - 没有批量改动和接入无关的业务代码。
 - `.agent-kit/legacy/` 已清空删除，`AGENTS.md` 里没有「原有的项目说明（待整理）」。
-- 「人补充的注意事项」和核实过的线索都已落到步骤 10 的长期位置。
+- 「人补充的注意事项」和核实过的线索都已落到步骤 10 的长期位置，然后删掉这份 `.agent-kit/ADOPT.md`（它是一次性的，留着会过时；要回看用 git 历史）。
 - 报告：对接了哪些命令、smoke 覆盖哪条路径、遗留的红色基线、「待人决定」每一件的现状和建议。
 """
 

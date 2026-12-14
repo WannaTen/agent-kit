@@ -48,14 +48,20 @@ jobs:
       - run: scripts/verify
 
   risk:
-    # 用基线分支上的 scripts/risk 和规则文件来评判 PR，PR 改不了评判它自己的规则
-    if: github.event_name == 'pull_request'
+    # 用基线分支上的 scripts/risk 和规则文件来评判 PR，PR 改不了评判它自己的规则。
+    # merge_group 上也要出结果：risk 设为必需检查后，合并队列会等它，不出结果队列就一直卡着。
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     steps:
+      - name: 合并队列：PR 上已经判定过
+        if: github.event_name == 'merge_group'
+        run: echo "risk 在 PR 上已经按基线规则判定过，合并队列里不重复判定"
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: 用基线版本的规则评估风险
+        if: github.event_name == 'pull_request'
         env:
 {% raw %}          BASE: origin/${{ github.base_ref }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}{% endraw %}

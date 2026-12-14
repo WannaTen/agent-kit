@@ -38,6 +38,7 @@
 | `scripts/smoke` | verify 会调 | 从真实入口（CLI / HTTP / 页面）走一遍核心用户路径 |
 | `scripts/risk` | 开 {{ pr }} 前、CI | 判断改动风险等级，检查是否删除或放宽了旧断言 |
 | `scripts/doctor` | verify 会调 | 检查这套 agent 协作配置本身是否完整 |
+| `scripts/kit` | 改命令、主干分支等参数，升级 agent-kit | `set 键=值`、`show`、`upgrade`；不要手改 `.agent-kit/copier-answers.yml` |
 
 只报告你**真正跑过**的命令和结果，带上 commit SHA。没跑就说没跑。
 

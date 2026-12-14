@@ -15,7 +15,7 @@ warn() { if [ $strict = 1 ]; then fail "$*"; else echo "  ! $*" >&2; warns=$((wa
 
 # agent-kit 自己装的脚本。项目原有的 scripts/ 文件（库、工具脚本）不在其列：
 # 它们该不该可执行由项目决定，agent-kit 不替它判断。
-kit_scripts="scripts/check scripts/verify scripts/smoke scripts/risk scripts/doctor scripts/setup scripts/ralph .githooks/pre-push .claude/hooks/stop-check.sh{% if use_trellis %} scripts/sync-agent-config{% endif %}"
+kit_scripts="scripts/check scripts/verify scripts/smoke scripts/risk scripts/doctor scripts/setup scripts/ralph scripts/kit .githooks/pre-push .claude/hooks/stop-check.sh{% if use_trellis %} scripts/sync-agent-config{% endif %}"
 
 max_lines=${AGENT_KIT_AGENTS_MAX_LINES:-{% if use_trellis %}130{% else %}100{% endif %}}
 
@@ -91,6 +91,13 @@ for f in scripts/smoke scripts/check scripts/verify; do
     echo "  ✗ $f:${l%%:*} 在 pipefail 下用了 '| grep -q'，会偶发失败。改成：out=\$(命令); grep -q 模式 <<<\"\$out\"" >&2; echo x
   done | grep -q x && fails=$((fails+1))
 done
+
+# 5c. copier update 留下的冲突标记：脚本里有它就跑不起来，文档里有它 agent 会读到两份互相矛盾的规则
+conflicted=""
+for f in $kit_scripts AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/risk-paths .agent-kit/copier-answers.yml {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
+  [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicted="$conflicted $f"
+done
+[ -z "$conflicted" ] || fail "有未解决的合并冲突（copier update 留下的 <<<<<<< 标记）：${conflicted# }。改参数要用 scripts/kit set，见 docs/agent-kit.md「改命令和其他参数」"
 
 # 6. 初始化是否完成
 grep -q 'AGENT_KIT_SMOKE_TODO' scripts/smoke && warn "scripts/smoke 还没写（初始化必做项）"

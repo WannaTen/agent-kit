@@ -73,6 +73,18 @@ printf '\n\n' >> tests/test_todo.py; echo 'def test_add_keeps_order():
 git commit -qam "普通改动"
 scripts/risk --base main >"$work/out" 2>&1; expect_out "  代码+测试的小改动判为低风险" "改动风险：低"
 sed -i 's/@pytest.mark.skip//' tests/test_todo.py
+git checkout -q -f main; git checkout -q -b mvtest
+mkdir -p tests/unit; git mv tests/test_todo.py tests/unit/test_todo.py; git commit -qm "挪测试目录"
+expect_ok "  测试文件挪目录（改名）不算削弱测试" scripts/risk --base main --enforce
+git checkout -q main; git checkout -q -b mvout
+git mv tests/test_todo.py todo_cases.py; git commit -qm "挪出测试目录"
+expect_fail "  测试文件挪出测试目录算削弱测试" scripts/risk --base main --enforce
+expect_out "  指出挪到了哪里" "移到了测试目录之外（todo_cases.py）"
+git checkout -q main; git checkout -q -b rulecomment
+printf '# 注释行\nhigh src/todo/*   # 核心逻辑，行尾注释\n' > "$work/rules"
+sed -i 's/text = text.strip()/text = text.strip()  # 去空白/' src/todo/__init__.py; git commit -qam "改核心逻辑"
+AGENT_KIT_RISK_RULES="$work/rules" scripts/risk --base main >"$work/out" 2>&1
+expect_out "  risk-paths 的规则行尾带注释也生效" "高风险路径：src/todo/__init__.py（规则 src/todo/\*）"
 git checkout -q main
 
 echo "== 5. Claude Code Stop hook"
@@ -89,6 +101,14 @@ printf '\n\n'  >> tests/test_todo.py; echo 'def test_more():
     assert add([], "c")[0]["done"] is False' >> tests/test_todo.py
 git commit -qam "提交后再停" 
 expect_ok "  改动已提交且 check 通过：放行" bash -c "echo '{}' | $H"
+# 没有 md5sum 的机器（macOS 默认）上也要正常工作：放一个会失败的 md5sum 在 PATH 最前面
+mkdir -p "$work/nomd5"; printf '#!/bin/sh\nexit 127\n' > "$work/nomd5/md5sum"; chmod +x "$work/nomd5/md5sum"
+printf 'X = 1\n' > src/todo/extra.py
+expect_ok "  新建的未跟踪文件 check 通过：放行" env PATH="$work/nomd5:$PATH" bash -c "echo '{}' | $H"
+printf 'X = 1  \n' > src/todo/extra.py
+echo '{}' | PATH="$work/nomd5:$PATH" $H >"$work/out" 2>&1; rc=$?
+[ $rc -eq 2 ] && ok "  改坏还没 git add 的新文件：重新检查并拦下（没有 md5sum 也一样）" || bad "  未跟踪文件改坏后被缓存放行（exit $rc）"
+rm src/todo/extra.py
 git checkout -q main
 
 echo "== 6. doctor 能发现 harness 自身的损坏"
@@ -115,6 +135,10 @@ echo 'curl -s http://x | grep -q y' >> scripts/smoke
 expect_fail "  smoke 在 pipefail 下用 '| grep -q'（偶发失败写法）" scripts/doctor
 expect_out "  指出行号和改法" "scripts/smoke:[0-9]+ 在 pipefail 下"
 git checkout -q -- scripts/smoke
+printf '<<<<<<< before updating\nuv run pytest -q\n=======\nuv run pytest -q -x\n>>>>>>> after updating\n' >> scripts/verify
+expect_fail "  copier update 留下的冲突标记：doctor 发现" scripts/doctor
+expect_out "  指出是哪个文件" "未解决的合并冲突.*scripts/verify"
+git checkout -q -- scripts/verify
 expect_ok "  恢复后通过" scripts/doctor --strict
 
 echo "== 7. scripts/ralph（用假 agent 测循环控制）"
@@ -141,6 +165,21 @@ sed -i 's/STATUS: continue/STATUS: complete/' .agent-kit/ralph/strip.progress.md
 F
 RALPH_AGENT_CMD="bash $work/liar.sh" scripts/ralph tasks/strip.md --rounds 2 >"$work/out" 2>&1; rc=$?
 [ $rc -ne 0 ] && ok "  agent 谎报 complete 但 verify 失败 → 不算完成" || bad "  谎报 complete 被当成完成"
+cat > "$work/busy.sh" <<'F'
+cat >/dev/null
+echo "# 无关改动 $RANDOM" >> README.md; git commit -qam "无关改动"
+F
+RALPH_AGENT_CMD="bash $work/busy.sh" scripts/ralph tasks/strip.md --rounds 4 >"$work/out" 2>&1; rc=$?
+[ $rc -eq 4 ] && grep -q "连续 2 轮同样的失败" "$work/out" && ok "  每轮都有提交但失败一样（测试耗时不同）→ 判为同样的失败并停止" || { bad "  期望同样的失败停止，实际 $rc"; tail -5 "$work/out"; }
+git checkout -q -f main; git checkout -q -b ralph-steps
+mkdir -p tasks; echo "分步完成" > tasks/steps.md; git add tasks; git commit -qm task
+cat > "$work/stepper.sh" <<'F'
+cat >/dev/null
+n=$(( $(cat .agent-kit/ralph/n 2>/dev/null || echo 0) + 1 )); echo "$n" > .agent-kit/ralph/n
+printf '#!/usr/bin/env bash\necho "第 %s 步还没做完" >&2\nexit 1\n' "$n" > scripts/smoke; git add -A; git commit -qm "第 $n 步"
+F
+RALPH_AGENT_CMD="bash $work/stepper.sh" scripts/ralph tasks/steps.md --rounds 3 >"$work/out" 2>&1; rc=$?
+[ $rc -eq 3 ] && ! grep -q "同样的失败" "$work/out" && ok "  失败输出里没有英文关键词、但每轮不同 → 不误判为同样的失败" || { bad "  期望跑满 3 轮（exit 3），实际 $rc"; tail -5 "$work/out"; }
 git checkout -q -f main
 
 echo "== 8. pre-push hook 拦住坏代码"
@@ -149,6 +188,17 @@ expect_ok "  好代码可以 push" git push -q origin main
 git checkout -q -b badpush; echo "x=1  " >> src/todo/__init__.py; git commit -qam bad
 expect_fail "  坏代码 push 被拦下" git push -q origin badpush
 git checkout -q -f main
+expect_fail "  推送的不是当前 HEAD（工作区代表不了它）：拒绝" git push -q origin badpush:refs/heads/other
+expect_out "  说明原因" "不是当前 HEAD"
+git tag t-bad badpush
+expect_ok "  推送标签不跑检查" git push -q origin t-bad
+echo "# 未提交" >> src/todo/__init__.py
+expect_fail "  已跟踪文件有未提交的改动：拒绝" git push -q origin main
+expect_out "  说明原因" "未提交的改动"
+git checkout -q -- .; echo scratch > scratch.txt
+expect_ok "  只有未跟踪文件：提醒后照常检查" git push -q origin main
+expect_out "  提醒有未跟踪文件" "有未跟踪的文件"
+rm scratch.txt
 
 echo "== 9. 单人模式和 Node 栈也能生成"
 S=$work/solo; expect_ok "  单人模式生成" gen "$S" -d project_name=solo -d stack=python -d use_trellis=false -d team_mode=false
@@ -161,18 +211,58 @@ import sys, yaml
 for f in sys.argv[1:]:
     yaml.safe_load(open(f))
 PY
+uv run -q --no-project --with pyyaml python - "$P/.github/workflows/agent-kit.yml" <<'PY' >"$work/out" 2>&1 && ok "  risk 作业在 merge_group 上也给出结果（合并队列不会卡住）" || { bad "  risk 在 merge_group 上不出结果"; cat "$work/out"; }
+import sys, yaml
+risk = yaml.safe_load(open(sys.argv[1]))["jobs"]["risk"]
+assert "merge_group" in risk["if"] and "pull_request" in risk["if"]
+assert any("merge_group" in s.get("if", "") and "run" in s for s in risk["steps"])
+assert all("pull_request" in s.get("if", "") for s in risk["steps"] if "merge_group" not in s.get("if", ""))
+PY
+TB=$work/trunk; expect_ok "  主干不叫 main：生成" gen "$TB" -d project_name=t -d stack=python -d use_trellis=false -d default_branch=trunk
+grep -q 'verify origin/trunk' "$TB/.claude/hooks/stop-check.sh" && ! grep -q 'origin/main' "$TB/.claude/hooks/stop-check.sh" && ok "  Stop hook 用答案里的主干名" || bad "  Stop hook 写死了 main"
+Q=$work/quote; expect_ok "  命令里带引号和 \$：生成" gen "$Q" -d project_name=q -d stack=other -d use_trellis=false -d 'test_cmd=pytest -k "not slow" --basetemp=$HOME/x'
+( cd "$Q" && git init -q -b main && bash -n scripts/ralph && git add -A && git commit -qm init && mkdir -p tasks && echo t > tasks/t.md && git add tasks && git commit -qm t ) >"$work/out" 2>&1 || { bad "  ralph 语法或准备失败"; cat "$work/out"; }
+mkdir -p "$work/fakebin"; printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "%%s\\n" "$@" > "$FAKE_ARGS"\n' > "$work/fakebin/claude"; chmod +x "$work/fakebin/claude"
+( cd "$Q" && PATH="$work/fakebin:$PATH" FAKE_ARGS="$work/args" RALPH_CLAUDE_ALLOW='Bash(make test:*)' scripts/ralph tasks/t.md --rounds 1 ) >/dev/null 2>&1
+grep -qxF 'Bash(pytest -k "not slow" --basetemp=$HOME/x:*)' "$work/args" && grep -qxF 'Bash(scripts/*)' "$work/args" && grep -qxF 'Bash(make test:*)' "$work/args" && grep -qxF -- '--allowedTools' "$work/args" \
+  && ok "  ralph 默认的 claude 命令：白名单含项目的测试命令（引号、\$ 原样）和 RALPH_CLAUDE_ALLOW" || { bad "  claude 参数不对"; cat "$work/args"; }
 
 echo "== 10. 模板升级（copier update）保留项目自己的改动"
-K2=$work/kit2; git clone -q "$kit" "$K2"; ( cd "$K2" && git checkout -q -B main HEAD )
+K2=$work/kit2; git clone -q "$kit" "$K2"; ( cd "$K2" && git checkout -q -B main HEAD && git tag -l | xargs -r git tag -d >/dev/null && git rm -rq . )
+# 用 kit 的工作区内容（含未提交的改动），和 gen 用的模板一致
+( cd "$kit" && git ls-files -co --exclude-standard -z | xargs -0 tar -cf - ) | tar -C "$K2" -xf -
+( cd "$K2" && git add -A && { git diff --cached --quiet || git commit -qm "工作区"; } )
 U=$work/upd
 copier copy --trust --vcs-ref HEAD --defaults -q -d project_name=upd -d stack=python -d use_trellis=false -d team_mode=false "$K2" "$U" >/dev/null 2>&1
 python_app "$U" >/dev/null 2>&1
 ( cd "$U" && echo "- 本项目规则：金额一律用整数分" >> docs/code-standards.md && git commit -qam "项目自己的规则" )
 ( cd "$K2" && sed -i 's/^## 本项目$/9. **模板新增的通用规则（升级测试用）。**\n\n## 本项目/' template/_partials/code-standards.md.jinja && git commit -qam "模板加规则" )
-( cd "$U" && copier update -a .agent-kit/copier-answers.yml --trust --defaults --vcs-ref HEAD -q ) >"$work/out" 2>&1
+( cd "$U" && scripts/kit upgrade --ref HEAD ) >"$work/out" 2>&1
 grep -q "模板新增的通用规则" "$U/docs/code-standards.md" && ok "  模板的新规则同步进来了" || { bad "  模板改动没同步"; tail "$work/out"; }
 grep -q "金额一律用整数分" "$U/docs/code-standards.md" && ok "  项目自己加的规则保留了" || bad "  项目自己的规则丢了"
 grep -q "smoke 通过" "$U/scripts/smoke" && ok "  项目自己写的 smoke 保留了" || bad "  smoke 被覆盖"
+grep -q "核对 git diff" "$work/out" && ok "  scripts/kit upgrade 跑完给出下一步" || { bad "  kit upgrade 输出不对"; tail "$work/out"; }
+cd "$U"
+expect_fail "  scripts/kit set：工作区不干净时拒绝" scripts/kit set build_cmd=-
+expect_out "  说明要先提交" "先提交"
+git add -A && git commit -qm "升级"
+expect_fail "  scripts/kit set：不认识的参数拒绝" scripts/kit set test_cdm=pytest
+expect_out "  列出可以改的参数" "可以改的有.*test_cmd"
+expect_fail "  scripts/kit set：没有 = 拒绝" scripts/kit set test_cmd
+expect_ok "  scripts/kit set 改多行命令" scripts/kit set "test_cmd=$(printf '%s\n' 'uv run pytest -q' 'uv run pytest -q --co')" default_branch=trunk
+grep -qx 'uv run pytest -q --co' scripts/verify && grep -q 'uv run pytest -q --co' .agent-kit/copier-answers.yml && ! grep -q '^<<<<<<<' scripts/verify \
+  && grep -q '^default_branch: trunk' .agent-kit/copier-answers.yml && grep -q 'trunk' scripts/risk \
+  && ok "  脚本和答案文件都更新，没有冲突，一次改了两个参数" || { bad "  scripts/kit set 没生效"; tail "$work/out"; grep -n pytest scripts/verify; }
+git add -A && git commit -qm "改命令"
+scripts/kit show >"$work/out" 2>&1; expect_out "  scripts/kit show 列出当前答案" "^default_branch: trunk"
+! grep -q '^_' "$work/out" && ok "  show 不列内部字段" || bad "  show 列出了 _src_path 等内部字段"
+sed -i 's/^- 本项目规则：金额一律用整数分$/- 本项目规则：金额一律用整数分（手改）/' docs/code-standards.md; git commit -qam "项目改规则"
+( cd "$K2" && sed -i 's/模板新增的通用规则（升级测试用）/模板新增的通用规则（第二版）/' template/_partials/code-standards.md.jinja && git commit -qam "模板再改" )
+expect_ok "  scripts/kit upgrade 升到第二版" scripts/kit upgrade
+grep -q "第二版" docs/code-standards.md && grep -q "（手改）" docs/code-standards.md && grep -qx 'uv run pytest -q --co' scripts/verify \
+  && ok "  升级保留了 kit set 改的命令和项目自己的改动" || { bad "  升级后内容不对"; tail "$work/out"; }
+expect_ok "  升级后 doctor 通过" scripts/doctor
+cd "$kit"
 
 echo "== 11. Trellis 组合模式"
 T=$work/trellis
@@ -226,6 +316,7 @@ scripts/risk --base main >"$work/out" 2>&1; expect_out "  改 Trellis 流程文�
 git checkout -q main; git checkout -q -b r3; echo "- 新约定" >> .trellis/spec/backend/error-handling.md; git commit -qam s
 scripts/risk --base main >"$work/out" 2>&1; expect_out "  trellis-update-spec 补充 spec：中风险" "改动风险：中"
 git checkout -q main
+grep -qF '"Bash(python3 .trellis/scripts/*)"' scripts/ralph && bash -n scripts/ralph && ok "  ralph 的 claude 白名单含 Trellis 的任务脚本" || bad "  ralph 没放行 Trellis 脚本"
 
 echo "== 12. Trellis 模式下升级 agent-kit"
 K3=$work/kit3; git clone -q "$kit" "$K3"; ( cd "$K3" && git checkout -q -B main HEAD )
@@ -255,7 +346,7 @@ git add -A; git commit -qm "已有项目"
 echo "dirty" > dirty.txt
 expect_fail "  工作区不干净时拒绝接入" "$kit/adopt" "$E" --ref HEAD
 rm dirty.txt
-expect_ok "  adopt 完成" "$kit/adopt" "$E" --ref HEAD
+expect_ok "  adopt 完成（-d use_trellis=true）" "$kit/adopt" "$E" --ref HEAD -d use_trellis=true
 [ "$(git branch --show-current)" = agent-kit-adopt ] && ok "  在新分支 agent-kit-adopt 上" || bad "  分支不对"
 grep -q "secret.env" .gitignore && grep -q ".agent-kit/ralph" .gitignore && ok "  .gitignore 保留原内容并补上条目" || bad "  .gitignore 不对"
 head -1 CLAUDE.md | grep -q "@AGENTS.md" && grep -q "提交前跑测试" CLAUDE.md && ok "  CLAUDE.md 保留原内容，开头导入 AGENTS.md" || bad "  CLAUDE.md 不对"
@@ -275,6 +366,28 @@ git diff --quiet main -- app.py && ok "  没碰业务代码" || bad "  改动了
 scripts/doctor >"$work/out" 2>&1; grep -q "util.py" "$work/out" && bad "  doctor 要求项目自己的 scripts 文件可执行" || ok "  doctor 不管项目自己的 scripts 文件"
 [ -z "$(git status --porcelain)" ] && ok "  骨架已提交，工作区干净" || bad "  有未提交的文件"
 expect_fail "  已接入的项目再跑 adopt 会拒绝" "$kit/adopt" "$E" --ref HEAD
+git grep -q '/agent-kit-adopt-' HEAD && bad "  提交里留下了临时 worktree 的路径" || ok "  提交里没有临时 worktree 的路径"
+cd "$kit"
+
+F=$work/existing-badjson; mkdir -p "$F/.claude" && cd "$F" && git init -q -b main
+cp "$fx/app.py" app.py; printf '{\n  // 带注释的 JSON\n  "permissions": {}\n}\n' > .claude/settings.json
+git add -A; git commit -qm "已有项目"; before=$(git rev-parse HEAD)
+expect_fail "  原 settings.json 不是合法 JSON：adopt 失败" "$kit/adopt" "$F" --ref HEAD
+expect_out "  说明是哪个文件" "settings.json 不是合法的 JSON"
+[ "$(git branch --show-current)" = main ] && [ "$(git rev-parse HEAD)" = "$before" ] && [ -z "$(git status --porcelain --ignored)" ] \
+  && ! git rev-parse -q --verify agent-kit-adopt >/dev/null && [ "$(git worktree list | wc -l)" -eq 1 ] && grep -q '带注释' .claude/settings.json \
+  && ok "  失败后整体撤销：分支、worktree、文件都和接入前一样" || { bad "  失败后留下了残局"; git status --short --ignored; git branch; git worktree list; }
+printf '{"permissions": {}}\n' > .claude/settings.json; git commit -qam "修好 JSON"
+expect_ok "  修好后可以直接重跑" "$kit/adopt" "$F" --ref HEAD
+grep -q '^use_trellis: false' .agent-kit/copier-answers.yml && [ ! -e .trellis ] && [ -L .claude/skills ] && ok "  没装 Trellis 的项目默认不用 Trellis" || bad "  默认模式不对"
+[ -x scripts/kit ] && ok "  scripts/kit 可执行" || bad "  scripts/kit 不可执行"
+cd "$kit"
+I=$work/existing-ignored; mkdir -p "$I/scripts" && cd "$I" && git init -q -b main
+cp "$fx/app.py" app.py; printf 'scripts/check\n' > .gitignore; echo 'echo 本地检查' > scripts/check
+git add -A; git commit -qm "已有项目"
+expect_fail "  和 agent-kit 同名的文件被 git 忽略：先停下" "$kit/adopt" "$I" --ref HEAD -d use_trellis=false
+expect_out "  列出是哪个文件" "没有被 git 跟踪.*scripts/check"
+grep -q '本地检查' scripts/check && ! git rev-parse -q --verify agent-kit-adopt >/dev/null && ok "  被忽略的文件原样保留，没建分支" || bad "  被忽略的文件被改动或建了分支"
 cd "$kit"
 
 echo "== 14. Factory Droid"
@@ -328,9 +441,12 @@ echo "== 15. 已有项目接入：项目已经装了 Trellis（只配 Droid）"
 G=$work/existing-droid; mkdir -p "$G" && cd "$G" && git init -q -b main
 cp "$fx/app.py" app.py; printf 'secret.env\n' > .gitignore
 npx --yes --package=@mindfoldhq/trellis@0.6.17 -- trellis init --droid -y -u selftest >/dev/null 2>&1
-rm -f .trellis/.developer
+rm -f .trellis/.developer; echo 0.6.16 > .trellis/.version   # 模拟和 agent-kit 固定的版本不同
 git add -A; git commit -qm "已有 Trellis 项目"
-expect_ok "  adopt 完成" "$kit/adopt" "$G" --ref HEAD
+expect_ok "  adopt 完成（不指定 use_trellis）" "$kit/adopt" "$G" --ref HEAD
+grep -q "^use_trellis: true" .agent-kit/copier-answers.yml && grep -q "自动用 Trellis 组合模式" .agent-kit/ADOPT.md && ok "  已装 Trellis：自动用组合模式" || bad "  没自动识别已有的 Trellis"
+grep -q '^0.6.16$' .trellis/.version && ok "  没有重新安装 Trellis" || bad "  .trellis/.version 被改了"
+grep -q '\*\*Trellis 版本。\*\*.*0.6.16.*0.6.17' .agent-kit/ADOPT.md && ok "  版本不同写进待人决定" || bad "  待人决定里没有 Trellis 版本"
 grep -q "^droid: true" .agent-kit/copier-answers.yml && ok "  有 .factory/ 时自动选 droid=true" || bad "  没识别出 Droid"
 [ ! -e .claude/settings.json ] && ok "  没有凭空生成 .claude/settings.json" || bad "  生成了不该有的 .claude/settings.json"
 python3 - <<'PY2' && ok "  .factory/settings.json 保留 Trellis 的 hooks 并加上 Stop hook" || bad "  .factory/settings.json 不对"
@@ -366,7 +482,7 @@ git remote add origin git@gitlab.example.invalid:g/legacy.git
 git update-ref refs/remotes/origin/main HEAD; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git checkout -q -b release
 printf -- '- vendor/blob 按 SHA256SUMS 发布给设备，任何字节都不能改\n' > "$work/notes.md"
-expect_ok "  adopt 完成" "$kit/adopt" "$H" --ref HEAD --notes "$work/notes.md" -d team_mode=true
+expect_ok "  adopt 完成" "$kit/adopt" "$H" --ref HEAD --notes "$work/notes.md" -d team_mode=true -d use_trellis=true
 grep -q '^default_branch: release' .agent-kit/copier-answers.yml && ok "  主干记为接入时所在的分支 release" || bad "  default_branch 不对"
 grep -q 'install -e ".\[dev\]"' scripts/setup && ! grep -q 'uv sync' scripts/setup && ok "  setup 用项目的 pip 安装方式，不用 uv" || bad "  setup 命令不对"
 grep -q 'python3 -m unittest discover -s tests -f' scripts/check && grep -q 'python3 -m unittest discover -s tests$' scripts/verify \
@@ -391,6 +507,9 @@ grep -q 'risk --base release' $A && ok "  完成标准用 release 做 risk 基�
 prd=$(ls -d .trellis/tasks/*-adopt-agent-kit 2>/dev/null | tail -1)/prd.md
 grep -q '按 `.agent-kit/ADOPT.md` 完成接入' "$prd" 2>/dev/null && ok "  没登记 Trellis 身份也建了任务，prd.md 指向 ADOPT.md" || bad "  Trellis 任务或 prd.md 不对"
 [ -z "$(git status --porcelain)" ] && ok "  骨架已提交，工作区干净" || bad "  有未提交的文件"
+grep -qF '"Bash(python3 -m unittest discover -s tests:*)"' scripts/ralph && grep -qF '"Bash(python3 -m ruff check --extend-exclude' scripts/ralph \
+  && ok "  ralph 的 claude 白名单含探测出的测试和 lint 命令" || bad "  ralph 白名单没有项目命令"
+[ -f .trellis/.developer ] && [ -z "$(git ls-files .trellis/.developer)" ] && ok "  trellis init 登记的本地身份（不提交）带回了项目目录" || bad "  .trellis/.developer 没带回来"
 cd "$kit"
 
 N=$work/existing-nolint; mkdir -p "$N/tests" && cd "$N" && git init -q -b main

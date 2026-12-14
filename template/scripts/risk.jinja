@@ -39,25 +39,38 @@ is_test() {
 
 # 对比基线和当前工作区（含未提交改动），CI 上工作区是干净的。
 # 不用 mapfile：它是 bash 4 的内建命令，macOS 自带的 bash 3.2 没有。
+# 识别改名（-M）：把测试文件挪个目录不算删除测试。改名的行是「R相似度<TAB>旧路径<TAB>新路径」。
 changes=()
-while IFS= read -r line; do changes+=("$line"); done < <(git diff --name-status --no-renames "$mb")
+while IFS= read -r line; do changes+=("$line"); done < <(git diff --name-status -M "$mb")
 [ ${#changes[@]} -eq 0 ] && { echo "风险：无改动"; exit 0; }
+# 从一行 name-status 里取出状态 st、新路径 f、旧路径 old（不是改名时 old 为空）
+parse() {
+  st=${1%%$'\t'*}; f=${1#*$'\t'}; old=""
+  case "$st" in R*) old=${f%%$'\t'*}; f=${f#*$'\t'} ;; esac
+}
 
-# 1. 按路径规则
-for line in "${changes[@]}"; do
-  f=${line#*$'\t'}
-  [ -f "$rules" ] || break
-  while read -r lv glob; do
+# 1. 按路径规则（改名时新旧路径都算：把文件挪出高风险目录也是高风险改动）
+path_rule() {
+  [ -f "$rules" ] || return 0
+  local p=$1 lv glob _rest
+  while read -r lv glob _rest; do
     case "$lv" in ''|'#'*) continue ;; esac
+    glob=${glob%%#*}   # 行尾可以写注释：high db/* # 迁移
+    [ -n "$glob" ] || continue
     # shellcheck disable=SC2053
-    if [[ "$f" == $glob ]]; then
+    if [[ "$p" == $glob ]]; then
       case "$lv" in
-        high) bump 2 "高风险路径：${f}（规则 ${glob}）" ;;
-        medium) bump 1 "中风险路径：${f}（规则 ${glob}）" ;;
+        high) bump 2 "高风险路径：${p}（规则 ${glob}）" ;;
+        medium) bump 1 "中风险路径：${p}（规则 ${glob}）" ;;
       esac
-      break
+      return 0
     fi
   done < "$rules"
+}
+for line in "${changes[@]}"; do
+  parse "$line"
+  path_rule "$f"
+  [ -n "$old" ] && path_rule "$old"
 done
 
 # 2. 测试被削弱：删测试文件、断言净减少、新增 skip
@@ -65,10 +78,11 @@ weak=()
 assert_re='assert|expect\(|should|grep -q|\.to(Be|Equal|Throw|Match)|assertEqual|assertTrue|require\.|t\.(Error|Fatal)'
 skip_re='pytest\.mark\.(skip|xfail)|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\(|t\.Skip\('
 for line in "${changes[@]}"; do
-  st=${line%%$'\t'*}; f=${line#*$'\t'}
+  parse "$line"
+  if [ -n "$old" ] && is_test "$old" && ! is_test "$f"; then weak+=("测试文件 ${old} 移到了测试目录之外（${f}）"); continue; fi
   is_test "$f" || continue
   if [ "$st" = D ]; then weak+=("删除了测试文件 $f"); continue; fi
-  d=$(git diff -U0 "$mb" -- "$f")
+  if [ -n "$old" ]; then d=$(git diff -U0 -M "$mb" -- "$old" "$f"); else d=$(git diff -U0 "$mb" -- "$f"); fi
   rm_a=$(grep -E '^-[^-]' <<<"$d" | grep -cE "$assert_re" || true)
   add_a=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$assert_re" || true)
   add_s=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$skip_re" || true)
@@ -78,14 +92,14 @@ done
 for w in ${weak[@]+"${weak[@]}"}; do bump 2 "测试被削弱：$w"; done
 
 # 3. 改动规模
-size=$(git diff --numstat "$mb" | awk '{a+=$1; d+=$2} END {print a+d+0}')
+size=$(git diff --numstat -M "$mb" | awk '{a+=$1; d+=$2} END {print a+d+0}')
 [ "$size" -gt 400 ] && bump 1 "改动 $size 行，超过 400 行，考虑拆成可以独立验收的小 {{ pr }}"
 
 # 4. 动了代码却没动测试
 code_changed=0; test_changed=0
 for line in "${changes[@]}"; do
-  f=${line#*$'\t'}
-  if is_test "$f"; then test_changed=1
+  parse "$line"
+  if is_test "$f" || { [ -n "$old" ] && is_test "$old"; }; then test_changed=1
   else case "$f" in *.py|*.ts|*.tsx|*.js|*.jsx|*.go|*.rs|*.java|*.kt|*.swift|*.rb) code_changed=1 ;; esac
   fi
 done

@@ -36,7 +36,7 @@ _tasks:
   # 只动 agent-kit 自己装的文件：已有项目接入时不改项目原有 scripts/ 文件的权限
   - command: >-
       for f in scripts/check scripts/verify scripts/smoke scripts/risk scripts/doctor scripts/setup
-      scripts/ralph scripts/sync-agent-config .githooks/pre-push .claude/hooks/stop-check.sh;
+      scripts/ralph scripts/kit scripts/sync-agent-config .githooks/pre-push .claude/hooks/stop-check.sh;
       do [ -f "$f" ] && chmod +x "$f"; done 2>/dev/null || true
   - command: "mkdir -p .claude && [ -e .claude/skills ] || ln -s ../.agents/skills .claude/skills"
     when: "{{ not use_trellis }}"
@@ -83,8 +83,8 @@ owners:
 
 use_trellis:
   type: bool
-  help: 用 Trellis 管任务和规划（PRD、设计、实现/检查子 agent、工作日志），agent-kit 管检查、门禁和复盘
-  default: true
+  help: 用 Trellis 管任务和规划（PRD、设计、实现/检查子 agent、工作日志），agent-kit 管检查、门禁和复盘（可选；已有 Trellis 的项目用 adopt 接入时自动打开）
+  default: false
 
 droid:
   type: bool

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# 改 agent-kit 的参数、升级 agent-kit。包住 copier update，省得记长命令和坑。
+#   scripts/kit show                         看当前答案（命令、主干分支、平台……）
+#   scripts/kit set 键=值 [键=值 ...]        改答案并重新生成脚本（不升级模板）
+#   scripts/kit upgrade [--ref 版本]         升级模板（默认最新发布的版本，即最新的 git 标签）
+# 多条命令每行一条：scripts/kit set lint_cmd="$(printf '%s\n' 'uvx ruff check .' 'uv run mypy src')"
+# 值填 - 表示这个项目没有这一项。说明见 docs/agent-kit.md「改命令和其他参数」。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+answers=.agent-kit/copier-answers.yml
+# 和 copier.yml 里要回答的问题一致（自动计算的不在这里）
+keys="project_name project_description stack team_mode owners use_trellis droid trellis_platforms default_branch
+install_cmd lint_cmd test_cmd test_fast_cmd build_cmd vcs ci_image ci_tags"
+
+usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+need_copier() {
+  [ -f "$answers" ] || { echo "没有 ${answers}：这个项目不是用 agent-kit 生成的" >&2; exit 1; }
+  command -v copier >/dev/null || { echo "没有 copier。先安装：uv tool install copier（或 pipx install copier）" >&2; exit 1; }
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "工作区有未提交的改动。copier update 要在干净的工作区上做，先提交：" >&2
+    git status --short >&2
+    exit 1
+  fi
+}
+
+after() {
+  local conflicted
+  conflicted=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort -u |
+    while IFS= read -r f; do [ -f "$f" ] && grep -lq '^<<<<<<< ' "$f" && printf '%s\n' "$f"; done || true)
+  echo
+  git status --short
+  if [ -n "$conflicted" ]; then
+    echo
+    echo "这些文件里有冲突标记（<<<<<<<），逐个决定保留哪边后删掉标记："
+    printf '%s\n' "$conflicted" | sed 's/^/  /'
+    exit 1
+  fi
+  echo
+  echo "核对 git diff，跑 scripts/doctor，再提交（改了判定规则的走 PR/MR）。"
+}
+
+main() {
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  show)
+    [ -f "$answers" ] || { echo "没有 ${answers}" >&2; exit 1; }
+    grep -v '^#' "$answers" | grep -v '^_'
+    ;;
+  set)
+    [ $# -gt 0 ] || usage
+    flags=()
+    for kv in "$@"; do
+      k=${kv%%=*}
+      case " ${keys//$'\n'/ } " in
+        *" $k "*) [ "$k" != "$kv" ] ;;
+        *) false ;;
+      esac || {
+        echo "不认识的参数：${kv%%$'\n'*}。可以改的有：" $keys >&2
+        exit 2
+      }
+      case "$k" in
+        use_trellis|vcs|stack) echo "注意：改 ${k} 会成批增删文件，改完仔细核对 git status。" ;;
+      esac
+      flags+=(-d "$kv")
+    done
+    need_copier
+    copier update -a "$answers" --trust --defaults --vcs-ref=:current: "${flags[@]}"
+    after
+    ;;
+  upgrade)
+    ref=()
+    case "${1:-}" in
+      --ref) [ -n "${2:-}" ] || usage; ref=(--vcs-ref "$2") ;;
+      "") ;;
+      *) usage ;;
+    esac
+    need_copier
+    copier update -a "$answers" --trust --defaults ${ref[@]+"${ref[@]}"}
+    after
+    ;;
+  *) usage ;;
+esac
+}
+
+# copier update 会改写这个文件本身；放在一行里，bash 在改写前已经读完要执行的全部内容
+main "$@"; exit $?

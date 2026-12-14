@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 快检查：每次改完都跑。目标是几十秒内给出反馈。
 # 全量的、慢的检查放在 scripts/verify 和 CI。
-# 命令来自 .agent-kit/copier-answers.yml（lint_cmd、test_fast_cmd）；要换命令，两处一起改。
+# 命令来自 .agent-kit/copier-answers.yml（lint_cmd、test_fast_cmd）。要换命令用 scripts/kit set（见 docs/agent-kit.md「改命令和其他参数」），不要只改这里或手改答案文件。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 

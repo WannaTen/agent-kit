@@ -1,4 +1,26 @@
 #!/usr/bin/env bash
 # push 前跑快检查。所有 agent 和人都会经过这里，不依赖某个 CLI 的 hook。
 # 紧急情况可以 git push --no-verify，但 CI 仍然会拦。
+#
+# scripts/check 检查的是工作区。只有工作区就是要推送的内容时，它的结果才有意义：
+# 推送的不是当前 HEAD，或者已跟踪的文件有未提交的改动，就先拒绝并说明怎么处理。
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+head=$(git rev-parse HEAD)
+while read -r lref lsha _rref _rsha; do
+  [ -n "${lsha:-}" ] || continue
+  case "$lsha" in *[!0]*) ;; *) continue ;; esac   # 删除远端分支
+  case "$lref" in refs/tags/*) continue ;; esac     # 标签不跑检查
+  c=$(git rev-parse -q --verify "$lsha^{commit}" 2>/dev/null) || continue
+  if [ "$c" != "$head" ]; then
+    echo "pre-push：要推送的 ${lref}（${c:0:12}）不是当前 HEAD（${head:0:12}），scripts/check 检查的是当前工作区，代表不了它。" >&2
+    echo "切到那个分支再推送；确认没问题也可以 git push --no-verify（CI 仍会检查）。" >&2
+    exit 1
+  fi
+done
+if ! git diff --quiet HEAD; then
+  echo "pre-push：已跟踪的文件有未提交的改动，scripts/check 的结果代表不了要推送的提交。先提交，或 git stash 后再推送。" >&2
+  exit 1
+fi
+[ -z "$(git ls-files --others --exclude-standard)" ] || echo "pre-push：有未跟踪的文件，检查时会被算进去（CI 上没有它们）。" >&2
 exec scripts/check

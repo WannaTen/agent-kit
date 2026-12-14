@@ -29,11 +29,39 @@ while [ $# -gt 0 ]; do
 done
 [ -f "$task" ] || { echo "用法：scripts/ralph <任务文件> [--agent claude|codex|droid] [--rounds N] [--minutes M]" >&2; exit 2; }
 
+# claude 的 Bash 白名单：agent-kit 的脚本、git、本项目的检查命令（来自 .agent-kit/copier-answers.yml，可以在后面加参数，
+# 比如只跑一个测试文件）{% if use_trellis %}、Trellis 的任务脚本{% endif %}、访问本机服务。
+# 还要别的命令时用 RALPH_CLAUDE_ALLOW 追加，每行一条，例如 'Bash(make test:*)'。
+claude_allow=(
+  "Bash(scripts/*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"
+  "Bash(git show:*)" "Bash(git mv:*)" "Bash(git rm:*)"
+  "Bash(curl -s http://127.0.0.1:*)" "Bash(curl -s http://localhost:*)"
+{%- if use_trellis %}
+  "Bash(python3 .trellis/scripts/*)"
+{%- endif %}
+{%- if stack == "python" %}
+  "Bash(uv run pytest:*)" "Bash(uvx ruff:*)"
+{%- elif stack == "node" %}
+  "Bash(npm run:*)" "Bash(npm test:*)"
+{%- endif %}
+{%- set ns = namespace(seen=[]) %}
+{%- for c in [lint_cmd, test_cmd, test_fast_cmd, build_cmd] %}
+{%- for l in (c or "").splitlines() %}
+{%- set l = l.strip() %}
+{%- if l and l != "-" and l not in ns.seen %}
+{%- set ns.seen = ns.seen + [l] %}
+  "Bash({{ l | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '\\$') | replace('`', '\\`') }}:*)"
+{%- endif %}
+{%- endfor %}
+{%- endfor %}
+)
+while IFS= read -r t; do [ -n "$t" ] && claude_allow+=("$t"); done <<<"${RALPH_CLAUDE_ALLOW:-}"
+
 if [ -n "${RALPH_AGENT_CMD:-}" ]; then
   cmd=$RALPH_AGENT_CMD
 else
   case "$agent" in
-    claude) cmd='claude -p --permission-mode acceptEdits --allowedTools "Bash(scripts/*)" "Bash(git add:*)" "Bash(git commit:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"' ;;
+    claude) cmd="claude -p --permission-mode acceptEdits --allowedTools$(printf ' %q' "${claude_allow[@]}")" ;;
     codex)  cmd='codex exec --full-auto -' ;;
     droid)  cmd='droid exec --auto medium -f /dev/stdin' ;;
     *) echo "不支持的 agent：${agent}（可设置 RALPH_AGENT_CMD）" >&2; exit 2 ;;
@@ -49,6 +77,19 @@ dir=.agent-kit/ralph; mkdir -p "$dir"
 progress=$dir/$name.progress.md
 log=$dir/$name.log
 [ -f "$progress" ] || printf '# %s 进度\n\nSTATUS: continue\n\n## 已完成\n\n## 下一步\n\n## 遇到的问题\n' "$name" > "$progress"
+
+# 失败的特征：最后一个「==> 步骤」标题 + 含失败关键词的行；没有关键词时用最后几行。
+# 去掉耗时和临时路径，同样的失败才会算出同样的特征。没有内容时输出空串，不参与比较。
+fail_sig() {
+  local step lines
+  step=$(grep -E '^==> ' <<<"$1" | tail -1)
+  lines=$(grep -E 'FAIL|Error|error|✗|failed|失败|缺少|没有通过|不通过' <<<"$1" | head -5)
+  [ -n "$lines" ] || lines=$(grep -v '^[[:space:]]*$' <<<"$1" | tail -5)
+  [ -n "$step$lines" ] || return 0
+  printf '%s\n%s\n' "$step" "$lines" \
+    | sed -E 's/ in [0-9.]+m?s/ in <t>/g; s/\([0-9.]+m?s\)/(<t>)/g; s#/tmp/[^[:space:]]*#<tmp>#g' \
+    | git hash-object --stdin
+}
 
 deadline=$(( $(date +%s) + minutes*60 ))
 last_fail=""; same_fail=0; no_commit=0; verify_out=""
@@ -95,10 +136,12 @@ PROMPT
   [ "$status" = blocked ] && { echo "agent 报告 blocked，见 $progress"; exit 4; }
   [ $no_commit -ge 2 ] && { echo "连续 2 轮没有新提交，停止"; exit 4; }
   if [ $vrc -ne 0 ]; then
-    sig=$(grep -E 'FAIL|Error|error|✗|failed' <<<"$verify_out" | head -5 | md5sum | cut -c1-8)
-    if [ "$sig" = "$last_fail" ]; then same_fail=$((same_fail+1)); else same_fail=0; fi
+    sig=$(fail_sig "$verify_out")
+    if [ -n "$sig" ] && [ "$sig" = "$last_fail" ]; then same_fail=$((same_fail+1)); else same_fail=0; fi
     last_fail=$sig
     [ $same_fail -ge 1 ] && { echo "连续 2 轮同样的失败，停止。需要换复现方式、补上下文或改验收，而不是继续重跑"; exit 4; }
+  else
+    last_fail=""; same_fail=0
   fi
 done
 echo "轮数用完（${rounds}），未完成。进度见 ${progress}，日志见 $log"

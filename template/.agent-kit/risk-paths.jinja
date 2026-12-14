@@ -1,5 +1,5 @@
 # 风险路径规则：<high|medium|low> <glob>，按顺序匹配，第一条命中的生效。
-# glob 里的 * 可以跨目录。按项目实际情况增删。
+# glob 里的 * 可以跨目录。行尾可以写注释（high db/* # 迁移）。按项目实际情况增删。
 {% if use_trellis -%}
 # Trellis 的任务记录和工作日志：每个任务都会改，不算风险
 low .trellis/tasks/*

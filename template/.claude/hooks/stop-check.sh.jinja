@@ -15,16 +15,21 @@ log="$(git rev-parse --git-dir)/agent-kit-hooks.log"
 trap 'rc=$?; echo "$(date "+%F %T") ${event:-?}${agent:+($agent)} exit=$rc" >> "$log"' EXIT
 grep -qE '"stop_hook_active" *: *true' <<<"$input" && exit 0
 
+# 指纹 = HEAD + 已跟踪文件的改动 + 未跟踪文件的路径和内容（只记路径的话，改坏一个还没 git add 的新文件不会触发重跑）。
+# 用 git hash-object 而不是 md5sum：macOS 默认没有 md5sum。
+untracked=$(git ls-files -z --others --exclude-standard | tr '\0' '\n' | grep -v '/$' || true)
 state="$(git rev-parse --git-dir)/agent-kit-last-check"
-fingerprint=$( { git rev-parse HEAD; git diff HEAD; git ls-files --others --exclude-standard; } 2>/dev/null | md5sum | cut -c1-16)
+fingerprint=$( {
+  git rev-parse HEAD; git diff HEAD
+  if [ -n "$untracked" ]; then printf '%s\n' "$untracked"; printf '%s\n' "$untracked" | git hash-object --stdin-paths; fi
+} 2>/dev/null | git hash-object --stdin)
 [ -f "$state" ] && [ "$(cat "$state")" = "$fingerprint" ] && exit 0
 
-# 没有任何改动（工作区干净，且没有不在主干上的提交）→ 不跑
-base=$(git rev-parse -q --verify origin/HEAD || git rev-parse -q --verify origin/main || git rev-parse -q --verify main || true)
-if git diff --quiet HEAD 2>/dev/null && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-  if [ -z "$base" ] || [ "$(git merge-base HEAD "$base" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
-    exit 0
-  fi
+# 没有任何改动（工作区干净，且没有不在主干上的提交）→ 不跑。找不到主干时照常检查。
+base=$(git rev-parse -q --verify origin/HEAD || git rev-parse -q --verify origin/{{ default_branch }} || git rev-parse -q --verify {{ default_branch }} || true)
+if git diff --quiet HEAD 2>/dev/null && [ -z "$untracked" ] && [ -n "$base" ] \
+   && [ "$(git merge-base HEAD "$base" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
+  exit 0
 fi
 
 out=$(scripts/check 2>&1); rc=$?
