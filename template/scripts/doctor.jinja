@@ -55,9 +55,22 @@ if [ -L .claude/skills ]; then
 else
   fail ".claude/skills 应是指向 ../.agents/skills 的符号链接（运行：ln -s ../.agents/skills .claude/skills）"
 fi
-{%- if droid %}
-grep -q 'hooks/stop-check.sh' .factory/settings.json 2>/dev/null || fail ".factory/settings.json 缺少 agent-kit 的 Stop hook（Droid 结束前跑 scripts/check）"
-{%- endif %}
+python3 - .claude/settings.json{% if droid %} .factory/settings.json{% endif %} <<'PYHOOK' || fails=$((fails+1))
+import json, sys
+from pathlib import Path
+for path in sys.argv[1:]:
+    prefix = '"$CLAUDE_PROJECT_DIR"' if path.startswith(".claude") else '"$(git rev-parse --show-toplevel)"'
+    try:
+        config = json.loads(Path(path).read_text())
+        if not config.get("disableAllHooks") and any(
+            hook.get("type") == "command" and hook.get("command") == prefix + "/.claude/hooks/stop-check.sh"
+            for group in config["hooks"]["Stop"] for hook in group["hooks"]
+        ):
+            continue
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    sys.exit(f"  ✗ {path} 缺少 agent-kit 的 Stop hook 或配置不可用")
+PYHOOK
 for d in .agents/skills/*/; do
 {%- endif %}
   s="$d/SKILL.md"
@@ -67,8 +80,34 @@ done
 
 # 4. 脚本可执行
 for f in $kit_scripts; do
-  [ -f "$f" ] && [ ! -x "$f" ] && fail "${f} 不可执行（chmod +x ${f}）"
+  [ -f "$f" ] || { fail "缺少 $f"; continue; }
+  [ ! -x "$f" ] && fail "${f} 不可执行（chmod +x ${f}）"
 done
+
+for name in ship verify retro gc{% if not use_trellis %} task-start decision{% endif %}; do
+  [ -f ".agents/skills/$name/SKILL.md" ] || fail "缺少 $name skill"
+done
+[ -s .agent-kit/copier-answers.yml ] || fail "缺少 Copier 答案"
+python3 - <<'PYPOLICY' || fail "分支配置丢失或与模板参数不符，请核对 .agent-kit/branches.json"
+import json
+from pathlib import Path
+expected = {{ [default_branch, require_target or protected_branches.split() | length > 0, protected_branches.split() or [default_branch]] | tojson | tojson }}
+data = json.loads(Path(".agent-kit/branches.json").read_text())
+if [data.get(k) for k in ("default", "require_target", "push")] != json.loads(expected):
+    raise SystemExit(1)
+PYPOLICY
+git check-ignore -q .agent-kit/risk-paths.local && fail "项目规则被 git 忽略，请加入版本控制"
+for f in .agent-kit/risk-paths .agent-kit/risk-paths.local; do
+  [ -f "$f" ] || { fail "缺少 $f"; continue; }
+  awk '/^[[:space:]]*(#|$)/ {next}
+       $1 !~ /^(low|medium|high)$/ || NF < 2 || $2 ~ /^#/ || (NF > 2 && $3 !~ /^#/) {exit 1}' "$f" || fail "$f 规则应为 high/medium/low 路径（可加 # 注释）"
+done
+grep -qE '^[[:space:]]*(high|medium|low)[[:space:]]' .agent-kit/risk-paths || fail "默认风险规则为空"
+grep -Eq '^[[:space:]]*- (run: )?scripts/verify[[:space:]]*$' {{ ci_file }} || fail "{{ ci_file }} 缺少 verify 入口"
+grep -Eq '^[[:space:]]*(PR_LABELS="[^"]+" )?".*/risk" --base "\$BASE" --enforce' {{ ci_file }} || fail "{{ ci_file }} 缺少 risk --enforce 入口"
+[ -z "$(git ls-files -u)" ] || fail "Git 索引有未解决的冲突"
+rejects=$(git ls-files --cached --others --exclude-standard -- '*.rej')
+[ -z "$rejects" ] || fail "请处理补丁残留：$rejects"
 
 # 5. 容易出错的写法
 # 5a. 变量名后面紧跟中文时，macOS 自带的 bash 3.2 会把多字节字符一起读成变量名，set -u 下
@@ -94,7 +133,7 @@ done
 
 # 5c. copier update 留下的冲突标记：脚本里有它就跑不起来，文档里有它 agent 会读到两份互相矛盾的规则
 conflicted=""
-for f in $kit_scripts AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/risk-paths .agent-kit/copier-answers.yml {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
+for f in $kit_scripts AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/copier-answers.yml docs/agent-kit-setup.md {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
   [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicted="$conflicted $f"
 done
 [ -z "$conflicted" ] || fail "有未解决的合并冲突（copier update 留下的 <<<<<<< 标记）：${conflicted# }。改参数要用 scripts/kit set，见 docs/agent-kit.md「改命令和其他参数」"

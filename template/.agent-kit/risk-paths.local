@@ -1,0 +1,2 @@
+# 项目规则，随项目提交。先于 risk-paths 匹配，首条命中生效。
+# high src/ledger/*  # 账本数据

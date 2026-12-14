@@ -26,7 +26,7 @@ fingerprint=$( {
 [ -f "$state" ] && [ "$(cat "$state")" = "$fingerprint" ] && exit 0
 
 # 没有任何改动（工作区干净，且没有不在主干上的提交）→ 不跑。找不到主干时照常检查。
-base=$(git rev-parse -q --verify origin/HEAD || git rev-parse -q --verify origin/{{ default_branch }} || git rev-parse -q --verify {{ default_branch }} || true)
+base=$(scripts/kit target --base 2>/dev/null || true)
 if git diff --quiet HEAD 2>/dev/null && [ -z "$untracked" ] && [ -n "$base" ] \
    && [ "$(git merge-base HEAD "$base" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
   exit 0

@@ -1,89 +1,253 @@
-#!/usr/bin/env bash
-# 改 agent-kit 的参数、升级 agent-kit。包住 copier update，省得记长命令和坑。
-#   scripts/kit show                         看当前答案（命令、主干分支、平台……）
-#   scripts/kit set 键=值 [键=值 ...]        改答案并重新生成脚本（不升级模板）
-#   scripts/kit upgrade [--ref 版本]         升级模板（默认最新发布的版本，即最新的 git 标签）
-# 多条命令每行一条：scripts/kit set lint_cmd="$(printf '%s\n' 'uvx ruff check .' 'uv run mypy src')"
-# 值填 - 表示这个项目没有这一项。说明见 docs/agent-kit.md「改命令和其他参数」。
-set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+#!/usr/bin/env python3
+"""管理当前项目中的 agent-kit。也可从新版模板目录直接调用，预览旧项目的首次升级。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 
-answers=.agent-kit/copier-answers.yml
-# 和 copier.yml 里要回答的问题一致（自动计算的不在这里）
-keys="project_name project_description stack team_mode owners use_trellis droid trellis_platforms default_branch
-install_cmd lint_cmd test_cmd test_fast_cmd build_cmd vcs ci_image ci_tags"
+ANSWERS = Path(".agent-kit/copier-answers.yml")
+POLICY = Path(".agent-kit/branches.json")
+KEYS = """project_name project_description stack team_mode owners use_trellis droid trellis_platforms
+default_branch protected_branches require_target install_cmd lint_cmd test_cmd test_fast_cmd
+build_cmd vcs ci_image ci_tags""".split()
 
-usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-need_copier() {
-  [ -f "$answers" ] || { echo "没有 ${answers}：这个项目不是用 agent-kit 生成的" >&2; exit 1; }
-  command -v copier >/dev/null || { echo "没有 copier。先安装：uv tool install copier（或 pipx install copier）" >&2; exit 1; }
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "工作区有未提交的改动。copier update 要在干净的工作区上做，先提交：" >&2
-    git status --short >&2
-    exit 1
-  fi
-}
+def git(*args, cwd=None, optional=False):
+    result = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE, check=not optional)
+    return os.fsdecode(result.stdout).rstrip("\n")
 
-after() {
-  local conflicted
-  conflicted=$({ git diff --name-only; git ls-files --others --exclude-standard; } | sort -u |
-    while IFS= read -r f; do [ -f "$f" ] && grep -lq '^<<<<<<< ' "$f" && printf '%s\n' "$f"; done || true)
-  echo
-  git status --short
-  if [ -n "$conflicted" ]; then
-    echo
-    echo "这些文件里有冲突标记（<<<<<<<），逐个决定保留哪边后删掉标记："
-    printf '%s\n' "$conflicted" | sed 's/^/  /'
-    exit 1
-  fi
-  echo
-  echo "核对 git diff，跑 scripts/doctor，再提交（改了判定规则的走 PR/MR）。"
-}
 
-main() {
-cmd=${1:-}
-[ $# -gt 0 ] && shift
-case "$cmd" in
-  show)
-    [ -f "$answers" ] || { echo "没有 ${answers}" >&2; exit 1; }
-    grep -v '^#' "$answers" | grep -v '^_'
-    ;;
-  set)
-    [ $# -gt 0 ] || usage
-    flags=()
-    for kv in "$@"; do
-      k=${kv%%=*}
-      case " ${keys//$'\n'/ } " in
-        *" $k "*) [ "$k" != "$kv" ] ;;
-        *) false ;;
-      esac || {
-        echo "不认识的参数：${kv%%$'\n'*}。可以改的有：" $keys >&2
-        exit 2
-      }
-      case "$k" in
-        use_trellis|vcs|stack) echo "注意：改 ${k} 会成批增删文件，改完仔细核对 git status。" ;;
-      esac
-      flags+=(-d "$kv")
-    done
-    need_copier
-    copier update -a "$answers" --trust --defaults --vcs-ref=:current: "${flags[@]}"
-    after
-    ;;
-  upgrade)
-    ref=()
-    case "${1:-}" in
-      --ref) [ -n "${2:-}" ] || usage; ref=(--vcs-ref "$2") ;;
-      "") ;;
-      *) usage ;;
-    esac
-    need_copier
-    copier update -a "$answers" --trust --defaults ${ref[@]+"${ref[@]}"}
-    after
-    ;;
-  *) usage ;;
-esac
-}
+def version(root):
+    for line in (root / ANSWERS).read_text().splitlines():
+        if line.startswith("_commit:"):
+            return line.split(":", 1)[1].strip()
+    raise SystemExit("缺少模板版本 _commit，无法确定升级起点")
 
-# copier update 会改写这个文件本身；放在一行里，bash 在改写前已经读完要执行的全部内容
-main "$@"; exit $?
+
+def branch_target(value=None, *, new=False, base=False, clear=False):
+    policy = json.loads(POLICY.read_text())
+    branch = git("branch", "--show-current")
+    if not branch and not new:
+        raise ValueError("HEAD 未指向分支，风险检查请显式指定 --base")
+    key = f"branch.{branch}.agentKitTarget"
+    saved = "" if new else git("config", "--local", "--get", key, optional=True)
+    if clear:
+        if saved:
+            git("config", "--local", "--unset-all", key)
+        return "已清除当前分支的合并目标"
+    name = value or saved
+    if not name:
+        origin = git("symbolic-ref", "-q", "refs/remotes/origin/HEAD", optional=True)
+        if policy["require_target"] or (origin and origin != "refs/remotes/origin/" + policy["default"]):
+            raise ValueError("请确认合并目标，在任务分支运行 scripts/kit target <分支名>")
+        name = policy["default"]
+    if name.startswith(("-", "origin/", "refs/")) or git("check-ref-format", "--branch", name, optional=True) != name:
+        raise ValueError("请使用有效的短分支名，例如 dev_1224")
+    if not new and name == branch and (value or saved):
+        raise ValueError("合并目标不能是当前任务分支")
+    remote = git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}^{{commit}}", optional=True)
+    if not remote and "origin" in git("remote").splitlines():
+        raise ValueError(f"找不到 origin/{name}，请先 git fetch --prune origin 并核对目标")
+    if not remote and not git("rev-parse", "-q", "--verify", f"refs/heads/{name}^{{commit}}", optional=True):
+        raise ValueError(f"本地没有目标分支 {name}")
+    if value:
+        git("config", "--local", key, value)
+    if base:
+        return f"refs/remotes/origin/{name}" if remote else f"refs/heads/{name}"
+    return name
+
+
+def copier(*args, cwd):
+    subprocess.run(["copier", *args, "-a", str(ANSWERS), "--trust", "--defaults"], cwd=cwd, check=True)
+
+
+def content(path):
+    if path.is_symlink():
+        return ("link", os.readlink(path))
+    if path.is_file():
+        return ("file", path.read_bytes())
+    return None
+
+
+def customizations(old, answers=ANSWERS):
+    # 用旧答案重建原模板。跳过任务，避免重新安装 Trellis 或调用项目脚本。
+    (old / ANSWERS).parent.mkdir(parents=True)
+    shutil.copyfile(answers, old / ANSWERS)
+    copier("recopy", "--skip-tasks", "--overwrite", "--vcs-ref=:current:", "-q", cwd=old)
+    if version(old) != version(Path.cwd()):
+        raise SystemExit("旧模板版本不匹配，停止升级")
+    return {p.relative_to(old) for p in old.rglob("*") if (p.is_file() or p.is_symlink())
+            and p.relative_to(old) != ANSWERS and content(p) != content(p.relative_to(old))}
+
+
+def status(details):
+    print("agent-kit", version(Path.cwd()), " 当前分支", git("branch", "--show-current") or "(detached)")
+    policy = json.loads(POLICY.read_text())
+    print("默认分支", policy["default"], " 直推 CI", " ".join(policy["push"]))
+    try:
+        print("合并目标", branch_target())
+    except ValueError as e:
+        print("合并目标待确认", e)
+    print("Git hooks", git("config", "--get", "core.hooksPath", optional=True) or "未设置")
+    for name in (".claude/settings.json", ".factory/settings.json"):
+        if Path(name).is_file():
+            print(name, "Stop 配置见下方自检，客户端触发未验证")
+    local = Path(".agent-kit/risk-paths.local")
+    if local.is_file():
+        print("项目风险规则", sum(bool(s.partition("#")[0].strip()) for s in local.read_text().splitlines()), "条")
+    report = Path("docs/agent-kit-setup.md")
+    print("接入报告", report if report.is_file() else "未记录",
+          "待补录" if report.is_file() and "（待填写）" in report.read_text() else "")
+    smoke = Path("scripts/smoke")
+    if smoke.is_file():
+        print("smoke", "待实现" if "AGENT_KIT_SMOKE_TODO" in smoke.read_text() else "已配置，未运行")
+    print("远端分支保护、流水线未查询。以下仅检查本地配置，不运行测试。", flush=True)
+    result = subprocess.run(["scripts/doctor"])
+    if details:
+        with tempfile.TemporaryDirectory() as tmp:
+            changed = customizations(Path(tmp))
+            print(f"与原模板内容不同或缺失的文件（含项目自有文件）共 {len(changed)} 个")
+            for path in sorted(changed):
+                print(" ", path)
+    return result.returncode
+
+
+def clean():
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise SystemExit("工作区有未提交的改动，请先提交后再操作")
+    return git("rev-parse", "HEAD")
+
+
+def paths(repo, *args):
+    return {Path(p) for p in git(*args, "-z", cwd=repo).split("\0") if p}
+
+
+def relocate(repo, source):
+    # 旧机路径可能已失效。只在副本里换源，让 Copier 用同一仓库重建新旧版本。
+    path = repo / ANSWERS
+    lines = path.read_text().splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.startswith("_src_path:"):
+            lines[i] = "_src_path: " + json.dumps(str(source), ensure_ascii=False) + "\n"
+            path.write_text("".join(lines))
+            git("add", str(ANSWERS), cwd=repo)
+            git("commit", "--allow-empty", "-qm", "切换模板来源（仅升级副本）", cwd=repo)
+            return
+    raise SystemExit("缺少 _src_path")
+
+
+def update(opts, tmp):
+    head = clean()
+    repo = tmp / "project"
+    # 独立索引、refs 和 config。只借用原库对象，不在原库创建 worktree 或分支。
+    git("clone", "-q", "--shared", "--no-checkout", str(Path.cwd()), str(repo))
+    git("checkout", "-q", "--detach", head, cwd=repo)
+    if opts.source:
+        relocate(repo, opts.source)
+    custom = customizations(tmp / "old", repo / ANSWERS)
+    flags = []
+    if opts.ref:
+        flags.extend(["--vcs-ref", opts.ref])
+    for kv in opts.settings:
+        flags.extend(["-d", kv])
+    copier("update", *flags, cwd=repo)
+    conflicts = paths(repo, "diff", "--name-only", "--diff-filter=U")
+    git("add", "-A", cwd=repo)
+    diff = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", head]
+    changed = paths(repo, *diff, "--name-only")
+    deleted = paths(repo, *diff, "--name-only", "--diff-filter=D")
+    print(f"agent-kit {version(Path.cwd())} → {version(repo)}")
+    print(git(*diff, "--name-status", cwd=repo) or "无变化")
+    for path in sorted(custom & changed):
+        print("涉及项目定制", path)
+    for path in changed - deleted:
+        file = repo / path
+        if path.suffix == ".rej" or (not file.is_symlink() and file.is_file() and
+                                    any(s.startswith((b"<<<<<<< ", b">>>>>>> ")) for s in file.read_bytes().splitlines())):
+            conflicts.add(path)
+    if opts.diff:
+        print(git(*diff, cwd=repo))
+    if conflicts:
+        raise SystemExit("升级存在冲突，项目未修改。用 --dry-run --diff 查看并先处理定制：" +
+                         "、".join(map(str, sorted(conflicts))))
+    # 旧模板没有生成的文件也可能来自项目或初始化任务，删除时同样保护。
+    unsafe = {p for p in deleted if p in custom or content(tmp / "old" / p) is None}
+    blocked = unsafe - set(map(Path, opts.allow_delete))
+    if blocked:
+        raise SystemExit("拒绝删除项目定制，项目未修改。先迁移内容，确认后逐个指定 --allow-delete 路径：" +
+                         "、".join(map(str, sorted(blocked))))
+    patch = subprocess.check_output(["git", *diff, "--binary", "--full-index"], cwd=repo)
+    if changed:
+        subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], input=patch, check=True)
+    if opts.dry_run:
+        print("预览结束，项目未修改")
+        return
+    if changed:
+        if clean() != head:
+            raise SystemExit("预览过程中 HEAD 已变化，停止应用")
+        # 应用刚检查过的结果，不重新解析 HEAD / 最新标签。git apply 默认整份补丁成功才写入。
+        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, check=True)
+        print("核对 git diff 和 git status（含新增文件），运行 scripts/doctor --strict 和 scripts/verify，再提交。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("show", help="查看参数")
+    commands.add_parser("status", allow_abbrev=False, help="本地自检").add_argument("--customizations", action="store_true")
+    target = commands.add_parser("target", help="查看或记录当前任务的合并目标", allow_abbrev=False)
+    mode = target.add_mutually_exclusive_group()
+    mode.add_argument("branch", nargs="?")
+    mode.add_argument("--clear", action="store_true")
+    mode.add_argument("--new", action="store_true", help="新任务，不继承当前分支的目标")
+    mode.add_argument("--base", action="store_true", help="输出 risk 使用的完整 ref")
+    for name in ("set", "upgrade"):
+        sub = commands.add_parser(name, allow_abbrev=False)
+        sub.add_argument("--dry-run", action="store_true")
+        sub.add_argument("--diff", action="store_true", help="预览完整差异，隐含 --dry-run")
+        sub.add_argument("--allow-delete", action="append", default=[], metavar="PATH")
+        if name == "set":
+            sub.add_argument("settings", nargs="+", metavar="键=值")
+            sub.set_defaults(ref=":current:", source=None)
+        else:
+            sub.add_argument("--ref")
+            sub.add_argument("--source", type=Path, help="切换到包含新旧版本的本地模板仓库")
+            sub.set_defaults(settings=[])
+    opts = parser.parse_args()
+    if getattr(opts, "source", None):
+        opts.source = opts.source.resolve(strict=True)
+        if not (opts.source / "copier.yml").is_file():
+            parser.error("--source 需要本地 agent-kit 仓库目录")
+    os.chdir(git("rev-parse", "--show-toplevel"))
+    if not ANSWERS.is_file():
+        parser.error(f"没有 {ANSWERS}")
+    if opts.cmd == "target":
+        print(branch_target(opts.branch, new=opts.new, base=opts.base, clear=opts.clear))
+    elif opts.cmd == "show":
+        for line in ANSWERS.read_text().splitlines():
+            if not line.startswith(("#", "_")):
+                print(line)
+    elif opts.cmd == "status":
+        return status(opts.customizations)
+    else:
+        for kv in opts.settings:
+            if "=" not in kv or kv.partition("=")[0] not in KEYS:
+                parser.error("可以改的有 " + " ".join(KEYS))
+        if opts.ref == "":
+            parser.error("--ref 不能为空")
+        opts.dry_run |= opts.diff
+        with tempfile.TemporaryDirectory() as tmp:
+            update(opts, Path(tmp))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as e:
+        sys.exit(str(e))
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"{e.cmd[0]} 执行失败，退出码 {e.returncode}")

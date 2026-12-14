@@ -22,7 +22,7 @@ droid exec --auto medium "按 /workspace/agent-kit/INSTALL.md 给这个项目装
 ### 自己装
 
 ```sh
-uv tool install copier          # 一次性；Trellis 模式（-d use_trellis=true）还需要 node（npx）和 python3
+uv tool install copier          # 项目和 CI 需要 git、bash 和 python3，Trellis 还需要 node（npx）
 
 # 新项目（或已有项目根目录）
 copier copy --trust /workspace/agent-kit my-project
@@ -64,27 +64,79 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 | 推断不了、要人拍板的 | 根 `.gitlab-ci.yml` 没法安全地自动加 include（`stages` 里没有 `test`、`include` 是单个字符串）、项目已有别处的 CODEOWNERS 或 MR 模板、远端默认分支和开发分支不一致、负责人没填、固定的工具版本和 agent-kit 默认参数冲突 | ADOPT.md「待人决定」 |
 | 人补充（`--notes` 或交给 agent 前手写） | agent 从代码里看不出来、做错代价很大的事：按校验和发布的目录、有外部用户的接口、会碰真实设备的命令 | ADOPT.md「人补充的注意事项」，优先级最高 |
 
-ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的内容落到长期位置：禁区和事实进 `AGENTS.md` 末尾的「本项目特有的注意事项」，能机械检查的写成检查，高风险目录进 `.agent-kit/risk-paths`，命令改动用 `scripts/kit set 键=值` 写进答案文件（手改答案文件不会生效，只改脚本则以后会冲突，见生成项目的 `docs/agent-kit.md`「改命令和其他参数」）。
+ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的内容落到长期位置：禁区和事实进 `AGENTS.md` 末尾的「本项目特有的注意事项」，能机械检查的写成检查，高风险目录进 `.agent-kit/risk-paths.local`，命令改动用 `scripts/kit set 键=值` 写进答案文件（手改答案文件不会生效，只改脚本则以后会冲突，见生成项目的 `docs/agent-kit.md`「改命令和其他参数」）。
 
 ### GitLab
 
 生成时选 `vcs=gitlab`（默认 `github`；adopt 自动判断），PR 相关的说法都换成 MR，skills 用 `glab`：
 
-- `.gitlab/agent-kit.gitlab-ci.yml`：`agent-kit-verify`（MR 和主干推送时跑 `scripts/setup` + `scripts/verify`）和 `agent-kit-risk`（只在 MR 上跑，用**目标分支上的** `scripts/risk` 和规则判断，`CI_MERGE_REQUEST_LABELS` 里有 `allow-test-weakening` 才放行测试削弱）。镜像和 runner tags 来自答案文件的 `ci_image`、`ci_tags`。
+- `.gitlab/agent-kit.gitlab-ci.yml`：`agent-kit-verify`（MR 和配置范围内的分支推送时跑 `scripts/setup` + `scripts/verify`）和 `agent-kit-risk`（只在 MR 上跑，用**目标分支上的** `scripts/risk` 和规则判断，`CI_MERGE_REQUEST_LABELS` 里有 `allow-test-weakening` 才放行测试削弱）。镜像和 runner tags 来自答案文件的 `ci_image`、`ci_tags`。
 - 根 `.gitlab-ci.yml` 归项目所有：新项目生成一份只有 `stages: [test]` 和 include 的；已有项目只追加 `include: - local: .gitlab/agent-kit.gitlab-ci.yml`（已有 include 列表就插一项）。作业在 `test` 阶段，根文件的 `stages` 里没有 `test` 时 adopt 不改，写进待人决定。`scripts/doctor` 检查根文件有没有 include（`--strict` 下缺了算失败）。
 - `.gitlab/CODEOWNERS`、`.gitlab/merge_request_templates/Default.md`、`.gitlab/issue_templates/task.md`。GitLab 只用第一个找到的 CODEOWNERS（根目录 → `docs/` → `.gitlab/`），doctor 检查的是生效的那一份。
 - 要在 GitLab 上手动打开的设置（保护分支、「流水线必须成功」、`allow-test-weakening` 标签、代码所有者批准）列在生成项目的 `docs/agent-kit.md`。代码所有者批准是付费版功能，没有时 CODEOWNERS 只用来标明负责人。
 
 新项目（`copier copy`）同样可以用 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd` 指定命令（多条每行一条，`-` 表示没有），留空就按技术栈生成默认命令。
-生成后要改参数、或者模板改进后要升级，在项目里（先提交手上的改动）：
+### 接入后怎么看效果
+
+打开项目里的 `docs/agent-kit-setup.md`。接入 agent 需要把实际改动、沿用的命令、smoke 反例、未生效的能力和人工事项写进去。保留接入时的记录，后续状态通过命令查询。
+
+```sh
+scripts/kit status                    # 本地配置、自检、目标和待确认项
+scripts/kit status --customizations   # 需要 Copier 和原模板，列出相对原模板有变化的文件
+```
+
+### 轮换开发分支、发布分支
+
+单主干项目默认沿用 `default_branch`。多分支项目一次性设置直推 CI 范围，例如在干净工作区运行以下命令，核对生成结果并提交。
+
+```sh
+scripts/kit set default_branch=main 'protected_branches=main dev_* release_*'
+```
+
+`protected_branches` 是完整的直推 verify 范围，空格分隔，单个 `*` 不跨 `/`。填写后要逐任务指定合并目标。仅需要逐任务确认时设 `require_target=true`。这些选项不会修改托管平台权限。PR/MR 检查仍以实际目标为准。
+
+在任务分支上执行以下命令。分支轮换后只更新受影响的任务，无需重新生成脚本。
+
+```sh
+git fetch --prune origin
+scripts/kit target dev_1224          # 记录到本地 Git 分支配置
+scripts/kit target                   # 查看，--clear 清除，--new 为新任务查询默认值
+scripts/risk                         # 对照任务目标，也可显式指定 --base origin/dev_1224
+```
+
+在新机器上需要重新确认。已有 PR/MR 时由 ship skill 核对平台目标，脚本不会自行联网查询。目标不明时停下来确认。创建 worktree 前先确定目标，不从 upstream 或分支日期推断。合并方式遵循项目规则。
+
+### 参数和升级
+
+先提交手上的改动，阅读 [版本变化](CHANGELOG.md)，确认信任模板来源。
 
 ```sh
 scripts/kit show                          # 看当前的答案
 scripts/kit set test_cmd="uv run pytest -q" default_branch=develop   # 改参数，不升级模板
+scripts/kit upgrade --dry-run --diff      # 看完整差异，省略 --diff 只看文件和风险
 scripts/kit upgrade                       # 升级到模板最新发布的版本（最新 git 标签），--ref 指定版本
 ```
 
-`scripts/kit` 包住的是 `copier update`（`set` 用 `--defaults --vcs-ref=:current: -d 键=值`，`upgrade` 用 `--defaults`），跑完列出改动的文件和留下的冲突标记。
+升级和改参数都会在临时 Git 副本执行 Copier，比较旧模板和项目文件，列出新增、修改、删除以及涉及定制的文件。正式执行只应用当次检查过的补丁。两次调用间版本可能变化，建议预览和升级指定同一个已发布标签。预览也会运行受信任模板的任务，可能访问网络或缓存。只复制已提交的文件，不复制忽略文件、本地依赖和凭据。
+
+发现冲突、补丁残留或删除定制时停止。看完整差异，将项目规则迁到 `.agent-kit/risk-paths.local` 等项目自有文件，提交后重试。确认删除某个定制文件才加 `--allow-delete 相对路径`。自动合并仍可能改变语义，核对差异后跑 `scripts/doctor --strict` 和 `scripts/verify`，用项目固有的反例复验关键行为。
+
+#### 从 v0.4.0 首次升级
+
+**不要给旧版项目的 `scripts/kit upgrade --ref …` 追加 `--dry-run`。旧脚本会忽略尾部参数并直接写入。** 在项目根目录调用新版模板里的入口。下例假设 `KIT` 是包含旧标签和新提交的干净 Git 仓库，`HEAD` 已包含新版。正式发布后可换成具体标签。
+
+```sh
+KIT=/新版解压位置/agent-kit
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref HEAD --dry-run --diff
+# 确认后再执行
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref HEAD
+scripts/kit status
+git status --short
+git diff
+scripts/doctor --strict && scripts/verify
+```
+
+`--source` 会让后续更新使用新路径，适用于旧路径已失效的项目。旧版的 `default_branch` 和已有 `risk-paths` 内容会保留。提交升级后按上节调整默认分支和直推范围，将项目规则逐步移到 `risk-paths.local`，先核对首条匹配顺序。旧项目请根据接入提交补录报告。
 
 ## 装进项目的东西
 
@@ -93,8 +145,8 @@ scripts/kit upgrade                       # 升级到模板最新发布的版本
 | 入口 | `AGENTS.md`，`CLAUDE.md`（`@AGENTS.md`） | 所有 agent 共用的目录，≤100 行 |
 | 知识 | `docs/architecture.md`、`docs/code-standards.md`、`docs/decisions/`、`LESSONS.md` | 写进仓库的才算数 |
 | 判定 | `scripts/check`、`verify`、`smoke`、`risk`、`doctor` | 本地和 CI 同一个入口 |
-| 参数和升级 | `scripts/kit`（`show`、`set 键=值`、`upgrade`） | 改命令、主干分支等参数，升级 agent-kit，不用记 `copier update` 的参数 |
-| 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 坏代码推不上去（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
+| 参数和升级 | `scripts/kit`（`status`、`target`、`show`、`set`、`upgrade`） | 改命令、主干分支等参数，升级 agent-kit，不用记 `copier update` 的参数 |
+| 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 启用后在推送前检查工作区（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
 | 最终判定 | `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`（根 `.gitlab-ci.yml` include 它） | `verify` + `risk`（用基线分支的规则评判 PR / MR） |
 | 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start、verify、ship、decision、retro、gc |
 | 自我修正 | `retro`（每天）、`gc`（每周）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
@@ -115,7 +167,7 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 - `scripts/doctor` 会检查合并状态。以后 `trellis update` 覆盖掉 agent-kit 的 hook，或有人直接改了 AGENT-KIT 块，doctor 会报错，`scripts/setup` 能修复。CI 里（设置了 `CI` 环境变量）`scripts/setup` 只装依赖、不做这种修复，否则提交进来的不一致会在 CI 里被悄悄修好、查不出来。
 
 几个值得一提的设计：
-- **`scripts/risk`** 按路径和改动内容给 PR 定风险等级。删除或放宽断言、新增 skip、删测试文件都会被识别为"测试被削弱"，CI 里没有 `allow-test-weakening` 标签就拦下。测试文件改名、挪目录按改名处理，不算删除；挪出测试目录才算削弱。`.agent-kit/risk-paths` 的规则行尾可以写注释。CI 运行的是**基线分支上的** risk 脚本和规则文件（workflow 文件本身仍来自 PR，改它要靠评审把关）。合并队列（`merge_group`）上 risk 作业直接给出通过结果，不会让必需检查卡住队列。
+- **`scripts/risk`** 按路径和改动内容给 PR 定风险等级。按常见断言行净减少、新增 skip 和删除测试文件等线索提示可能的测试削弱，会有漏报和误报，CI 里没有 `allow-test-weakening` 标签就拦下。测试文件改名、挪目录按改名处理，不算删除；挪出测试目录才算削弱。`.agent-kit/risk-paths` 的规则行尾可以写注释。CI 运行的是**基线分支上的** risk 脚本和规则文件（workflow 文件本身仍来自 PR，改它要靠评审把关）。合并队列（`merge_group`）上 risk 作业直接给出通过结果，不会让必需检查卡住队列。
 - **`scripts/doctor`** 检查这套协作配置本身：AGENTS.md 超长、引用了不存在的文件、skill 缺 frontmatter、CODEOWNERS 没覆盖规则文件、smoke 还没写，以及两类会偶发或只在某些机器上炸的 shell 写法（pipefail 下的 `| grep -q`；变量名后紧跟中文，macOS 自带的 bash 3.2 会把多字节字符读成变量名的一部分，`set -u` 下整个脚本挂掉）。它只检查 agent-kit 自己装的脚本，不管项目原有的 `scripts/` 文件。
 - **`scripts/ralph`** 是有上限的 Ralph loop：每轮新会话，由 `scripts/verify` 判断完成与否（不信 agent 自己说完成）。连续两轮没有提交、或连续两轮同样的失败，就提前停止（判断「同样」时去掉测试耗时和临时路径；失败输出里没有 FAIL、error 之类的词时用最后几行比较）。`--agent claude` 的 Bash 白名单按项目生成：agent-kit 的脚本、git、答案文件里的 lint/测试/构建命令（可以加参数）、Trellis 的任务脚本、访问本机服务；还要别的用 `RALPH_CLAUDE_ALLOW` 追加。
 
@@ -125,7 +177,7 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 tests/selftest.sh
 ```
 
-用模板生成真实项目（示例 todo CLI），验证 223 项：生成和初始化检查、故意改坏代码被 smoke 拦下（单元测试仍然是绿的）、风险判断和测试削弱识别、Stop hook、doctor 的各种损坏检测、ralph 的停止条件、pre-push 拦截、单人/多人/Node 模式生成、copier update 保留项目自己的改动；Trellis 模式下的合并结果、被覆盖后的检测和修复、SubagentStop hook、风险分级、升级 agent-kit 后 Trellis 块和项目说明都保留；已有项目接入时各类冲突文件的处理；doctor 发现偶发失败的 `| grep -q` 写法；doctor 发现变量名后紧跟中文的写法、发现 agent-kit 自己的脚本丢了可执行位、而不要求项目原有的 `scripts/` 文件可执行；Factory Droid：只配 Droid 的 Trellis 项目、Claude Code 和 Droid 同时配、不用 Trellis 时的 `.factory/settings.json`、Stop hook 在子目录触发、hook 丢失后 doctor 发现并由 setup 修复、已装 Trellis（只配 Droid）的项目接入；接入时的探测：pip + unittest + 固定旧版 ruff + GitLab 的项目（setup/check/verify 用项目自己的命令、不引入 uv 和 pytest，ADOPT.md 列出 CI 原样命令、校验和文件、ruff 排除项，按 GitLab 生成 CI 作业、CODEOWNERS、MR 模板并在根 `.gitlab-ci.yml` 末尾加 include，待人决定里有分支、ruff 排除，`--notes` 写进人补充的注意事项，没登记 Trellis 身份也能建任务），没有 lint 的项目不加 ruff、`-d` 覆盖探测结果，pnpm 项目用 package.json 已有的 scripts 并在 CI 装 pnpm；CI 里 `scripts/setup` 不修复生成文件、verify 能拦下；GitLab：生成的 CI 文件是合法 YAML、带 runner tags，CODEOWNERS 和风险规则覆盖 `.gitlab/`、`.gitlab-ci.yml`，doctor 发现根文件缺 include、检查生效的根目录 CODEOWNERS，在本地模拟 risk 作业（削弱测试没标签时失败、有标签放行、MR 改了 `scripts/risk` 也用目标分支的版本），Trellis + GitLab；已有 GitLab 项目根 CI 的几种写法（include 列表、`stages` 里没有 `test`、include 是单个字符串）；硬检查不误报、不漏报：测试文件改名不算削弱、挪出测试目录算，risk-paths 行尾注释，Stop hook 发现改坏的未跟踪文件（没有 md5sum 也行），pre-push 拒绝推送非 HEAD 和有未提交改动的情况，doctor 发现 copier 留下的冲突标记，按文档用 `copier update -d` 改命令，ralph 区分同样的和不同的失败、默认 claude 白名单含项目命令，adopt 失败后整体撤销、可以重跑，merge_group 上 risk 出结果；`scripts/kit`：工作区不干净、参数名写错、缺 `=` 时拒绝，一次改多个参数（含多行命令）不留冲突，`show` 不列内部字段，`upgrade` 保留 `set` 改过的命令和项目自己的改动；没装 Trellis 的项目接入时默认不用 Trellis，已装 Trellis 的自动组合、不重新安装，版本不同写进待人决定。
+用模板生成真实项目（示例 todo CLI），验证下列行为：生成和初始化检查、故意改坏代码被 smoke 拦下（单元测试仍然是绿的）、风险判断和测试削弱识别、Stop hook、doctor 的各种损坏检测、ralph 的停止条件、pre-push 拦截、单人/多人/Node 模式生成、copier update 保留项目自己的改动；Trellis 模式下的合并结果、被覆盖后的检测和修复、SubagentStop hook、风险分级、升级 agent-kit 后 Trellis 块和项目说明都保留；已有项目接入时各类冲突文件的处理；doctor 发现偶发失败的 `| grep -q` 写法；doctor 发现变量名后紧跟中文的写法、发现 agent-kit 自己的脚本丢了可执行位、而不要求项目原有的 `scripts/` 文件可执行；Factory Droid：只配 Droid 的 Trellis 项目、Claude Code 和 Droid 同时配、不用 Trellis 时的 `.factory/settings.json`、Stop hook 在子目录触发、hook 丢失后 doctor 发现并由 setup 修复、已装 Trellis（只配 Droid）的项目接入；接入时的探测：pip + unittest + 固定旧版 ruff + GitLab 的项目（setup/check/verify 用项目自己的命令、不引入 uv 和 pytest，ADOPT.md 列出 CI 原样命令、校验和文件、ruff 排除项，按 GitLab 生成 CI 作业、CODEOWNERS、MR 模板并在根 `.gitlab-ci.yml` 末尾加 include，待人决定里有分支、ruff 排除，`--notes` 写进人补充的注意事项，没登记 Trellis 身份也能建任务），没有 lint 的项目不加 ruff、`-d` 覆盖探测结果，pnpm 项目用 package.json 已有的 scripts 并在 CI 装 pnpm；CI 里 `scripts/setup` 不修复生成文件、verify 能拦下；GitLab：生成的 CI 文件是合法 YAML、带 runner tags，CODEOWNERS 和风险规则覆盖 `.gitlab/`、`.gitlab-ci.yml`，doctor 发现根文件缺 include、检查生效的根目录 CODEOWNERS，在本地模拟 risk 作业（削弱测试没标签时失败、有标签放行、MR 改了 `scripts/risk` 也用目标分支的版本），Trellis + GitLab；已有 GitLab 项目根 CI 的几种写法（include 列表、`stages` 里没有 `test`、include 是单个字符串）；硬检查回归用例：测试文件改名不算削弱、挪出测试目录算，risk-paths 行尾注释，Stop hook 发现改坏的未跟踪文件（没有 md5sum 也行），pre-push 拒绝推送非 HEAD 和有未提交改动的情况，doctor 发现 copier 留下的冲突标记，按文档用 `copier update -d` 改命令，ralph 区分同样的和不同的失败、默认 claude 白名单含项目命令，adopt 失败后整体撤销、可以重跑，merge_group 上 risk 出结果；`scripts/kit`：工作区不干净、参数名写错、缺 `=` 时拒绝，一次改多个参数（含多行命令）不留冲突，`show` 不列内部字段，`upgrade` 保留 `set` 改过的命令和项目自己的改动；没装 Trellis 的项目接入时默认不用 Trellis，已装 Trellis 的自动组合、不重新安装，版本不同写进待人决定。
 
 另外做过真实 agent 试用（未写进自测）：
 - **Droid + Trellis（只配 Droid）**（2026-12-09）：`droid exec` 按要求留下一行 ruff format 不过的代码后想结束，Stop hook 打回（`.git/agent-kit-hooks.log` 记 `Stop exit=2`），Droid 按反馈修好，第二次 `Stop exit=0` 放行。

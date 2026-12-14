@@ -13,7 +13,7 @@
 在专门给 loop 用的 worktree 里跑（不要和手工开发共用 checkout）：
 
 ```sh
-git worktree add ../<项目>-loops origin/main
+git worktree add ../<项目>-loops origin/<本次任务确认的目标分支>
 ```
 
 **Claude Code 交互会话**（开着就一直跑）：

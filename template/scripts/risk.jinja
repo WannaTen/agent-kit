@@ -2,7 +2,7 @@
 # 判断当前改动的风险等级，并检查是否削弱了已有测试。
 #
 # 用法：scripts/risk [--base <ref>] [--enforce]
-#   --base     对比的基线，默认 origin/{{ default_branch }}（不存在则用 {{ default_branch }}）
+#   --base     对比的基线，默认使用 scripts/kit target 的任务目标
 #   --enforce  CI 用：发现削弱测试且 {{ pr }} 没有 allow-test-weakening 标签时失败
 #              标签从环境变量 PR_LABELS 读（逗号分隔）
 #
@@ -14,16 +14,19 @@ cd "$(git rev-parse --show-toplevel)"
 base=""; enforce=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base) base="$2"; shift 2 ;;
+    --base) [ -n "${2:-}" ] || { echo "--base 需要 ref" >&2; exit 2; }; base="$2"; shift 2 ;;
     --enforce) enforce=1; shift ;;
     *) echo "未知参数 $1" >&2; exit 2 ;;
   esac
 done
-if [ -z "$base" ]; then
-  if git rev-parse -q --verify origin/{{ default_branch }} >/dev/null; then base=origin/{{ default_branch }}; else base={{ default_branch }}; fi
-fi
-mb=$(git merge-base "$base" HEAD)
+if [ -z "$base" ]; then base=$(scripts/kit target --base); fi
+mb=$(git merge-base "$base" HEAD) || { echo "无法和 $base 比较，请检查目标和历史是否完整" >&2; exit 2; }
 rules=${AGENT_KIT_RISK_RULES:-.agent-kit/risk-paths}
+local_rules=${AGENT_KIT_LOCAL_RULES:-.agent-kit/risk-paths.local}
+[ -r "$rules" ] && [ -s "$rules" ] || { echo "缺少风险规则 $rules" >&2; exit 2; }
+if [ ! -f "$local_rules" ]; then
+  echo "缺少项目风险规则 $local_rules" >&2; exit 2
+fi
 
 level=0   # 0 low, 1 medium, 2 high
 reasons=()
@@ -51,9 +54,9 @@ parse() {
 
 # 1. 按路径规则（改名时新旧路径都算：把文件挪出高风险目录也是高风险改动）
 path_rule() {
-  [ -f "$rules" ] || return 0
+  [ -f "$2" ] || return 1
   local p=$1 lv glob _rest
-  while read -r lv glob _rest; do
+  while read -r lv glob _rest || [ -n "$lv" ]; do
     case "$lv" in ''|'#'*) continue ;; esac
     glob=${glob%%#*}   # 行尾可以写注释：high db/* # 迁移
     [ -n "$glob" ] || continue
@@ -65,12 +68,15 @@ path_rule() {
       esac
       return 0
     fi
-  done < "$rules"
+  done < "$2"
+  return 1
 }
 for line in "${changes[@]}"; do
   parse "$line"
-  path_rule "$f"
-  [ -n "$old" ] && path_rule "$old"
+  for path in "$f" "$old"; do
+    [ -n "$path" ] || continue
+    path_rule "$path" "$local_rules" || path_rule "$path" "$rules" || true
+  done
 done
 
 # 2. 测试被削弱：删测试文件、断言净减少、新增 skip

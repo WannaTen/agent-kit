@@ -42,7 +42,7 @@ except ImportError:  # Python < 3.11：pyproject 退回到纯文本匹配
 KIT = Path(__file__).resolve().parent
 BRANCH = "agent-kit-adopt"
 # 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
-PROJECT_OWNED = {".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
+PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/risk-paths.local", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
                  ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
                  ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
                  ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}
@@ -196,18 +196,19 @@ def detect(proj: Path, ans: dict, trellis: bool) -> dict:
     tracked = git(proj, "ls-files").splitlines()
     names = {Path(t).name for t in tracked}
 
-    # 分支：骨架从哪个分支拉出来，就合回哪个分支
+    # 接入起点仅用于核对接入改动，不能推断项目长期的合并策略。
     start = git(proj, "branch", "--show-current")
     origin = git(proj, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").removeprefix("origin/")
+    local = git(proj, "branch", "--format=%(refname:short)").splitlines()
+    base = ans.get("default_branch") or origin or next((b for b in ("main", "master") if b in local), "main")
     if "default_branch" not in ans:
-        data["default_branch"] = start or origin or "main"
-    base = ans.get("default_branch") or data["default_branch"]
-    found.append(f"分支：接入从 `{start or '(detached)'}` 开始；远端默认分支 `{origin or '(未知)'}`；`default_branch` 记为 `{base}`")
-    if origin and start and origin != start:
-        todo.append(f"**主干分支。** 远端默认分支是 `{origin}`，接入是从 `{start}` 拉出的分支，`default_branch` 记成了 `{base}`"
-                    f"（决定 `scripts/risk` 的默认基线和 CI 的触发分支）。确认 PR/MR 合进哪个分支，要改的话提交后运行"
-                    f" `scripts/kit set default_branch=<分支>`。")
-
+        data["default_branch"] = base
+    found.append(f"分支：接入从 `{start or '(detached)'}` 开始，远端默认分支 `{origin or '(未知)'}`，`default_branch` 记为 `{base}`")
+    if start != base or (origin and origin != base):
+        if "require_target" not in ans:
+            data["require_target"] = True
+        todo.append(f"**主干分支。** 接入起点和仓库默认分支可能不同，确认目标后在任务分支运行 `scripts/kit target <分支>`。"
+                    "若开发分支轮换，用 `scripts/kit set 'protected_branches=main dev_* release_*'` 配置直推检查范围。")
     # CI 平台
     remote = git(proj, "remote", "get-url", "origin")
     team = ans.get("team_mode", "false").lower() in ("true", "1", "yes")
@@ -527,6 +528,7 @@ def main():
     ans = answers(data)
     trellis = ans.get("use_trellis", "false").lower() in ("true", "1", "yes")
     facts = detect(proj, ans, trellis)
+    facts["before"] = git(proj, "rev-parse", "HEAD")
     # 探测出的答案走 --data-file（JSON 也是合法 YAML）：多行命令和引号原样保留；-d 给的值优先
     dfile = Path(tempfile.mkstemp(suffix=".yml")[1])
     dfile.write_text(json.dumps(facts["data"], ensure_ascii=False))
@@ -695,6 +697,14 @@ def build(proj, name, trellis, rendered, facts, notes, dfile, dflags, refflags):
         else:
             print("  ! 没能创建 Trellis 任务（" + (r.stderr.strip() or r.stdout.strip())[:200] + "），接入任务见 .agent-kit/ADOPT.md")
 
+    report = proj / "docs/agent-kit-setup.md"
+    if report.is_file() and "docs/agent-kit-setup.md" not in kept:
+        with report.open("a") as out:
+            out.write(f"\n## 骨架生成时的记录\n\n接入前提交 `{facts['before']}`，起点 `{facts['start']}`。以下仅列骨架阶段，最终改动以接入验收记录为准。\n")
+            for label, items in [("沿用项目文件", kept), ("原配置已移交合并或整理", moved)]:
+                if items:
+                    out.write(f"\n- {label}：" + "、".join(f"`{x}`" for x in items) + "\n")
+            out.write("\n核对完整变化可运行 `git diff --stat " + facts["before"] + " HEAD`（在接入分支完成时）。\n")
     run(["git", "add", "-A"], cwd=proj)
     run(["git", "commit", "-q", "--no-verify", "-m", "接入 agent-kit 骨架（接入任务见 .agent-kit/ADOPT.md）"], cwd=proj)
     return moved, kept, remaining
@@ -766,12 +776,12 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 5. **写架构文档。** 根据代码填 `{kb}/architecture.md`：模块、依赖方向、数据归属、对外契约、核心用户路径。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
 6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 里的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
 7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
-8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths`：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
+8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths.local`（旧模板没有此文件时用 `.agent-kit/risk-paths`）：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
 {"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else "9. （不用 Trellis，跳过。）"}
 10. **把长期事实落到长期位置。** 「探测结果」「可能不能随便改的东西」「人补充的注意事项」里核实过、以后还有效的内容，不能只留在这份文件里：
     - 不能改的目录和原因、怎么启动、哪些命令不能在测试里跑 → `AGENTS.md` 末尾的「本项目特有的注意事项」
     - 能机械检查的（比如某目录不能被格式化）→ 写成检查（ruff/pre-commit 的排除、`scripts/doctor` 或测试），并在 `{kb}/code-standards.md` 写明
-    - 高风险目录 → `.agent-kit/risk-paths`
+    - 高风险目录 → 步骤 8 的项目规则文件
     - 命令、主干分支 → 用 `scripts/kit set` 写进 `.agent-kit/copier-answers.yml`（见步骤 2）
 
 ## 完成标准
@@ -782,6 +792,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 - CI 里原有的每项检查，要么 `scripts/verify` 也覆盖了，要么在报告里说明为什么不需要。
 - 没有批量改动和接入无关的业务代码。
 - `.agent-kit/legacy/` 已清空删除，`AGENTS.md` 里没有「原有的项目说明（待整理）」。
+- 对照接入前的提交 `{facts["before"]}`，用 `git diff --stat {facts["before"]}`、`git status --short` 核对新增、修改、删除和原配置去向。在 `docs/agent-kit-setup.md` 永久记录变化、收益、实际命令、验证结果及未生效项，区分已配置与已验证，完成后删掉标题里的「（待填写）」。不要抄入密钥。
 - 「人补充的注意事项」和核实过的线索都已落到步骤 10 的长期位置，然后删掉这份 `.agent-kit/ADOPT.md`（它是一次性的，留着会过时；要回看用 git 历史）。
 - 报告：对接了哪些命令、smoke 覆盖哪条路径、遗留的红色基线、「待人决定」每一件的现状和建议。
 """

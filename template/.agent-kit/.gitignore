@@ -1,0 +1,2 @@
+# 项目规则需要随仓库提交，即使项目根目录忽略了 *.local。
+!risk-paths.local

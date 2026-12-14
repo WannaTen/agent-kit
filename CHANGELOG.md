@@ -1,0 +1,12 @@
+# agent-kit 版本变化
+
+## 未发布
+
+- 任务分支可以分别指定合并目标。多分支项目用 `protected_branches` 配置 GitHub 和 GitLab 的直推检查，或用 `require_target=true` 单独开启目标确认。ship 遵循项目同步和合并规则。
+- 新增 `scripts/kit status`、`target`。升级和改参数支持 `--dry-run`、`--diff`，先在临时副本检查冲突和定制删除。管理脚本及本地、CI 自检需要 Python 3。
+- `.agent-kit/risk-paths.local` 和 `docs/agent-kit-setup.md` 由项目维护。旧规则保留在原文件，迁移时注意项目规则优先。doctor 增加必需脚本、技能、Stop 配置、规则、CI 入口和补丁残留检查。
+- **从 v0.4.0 升级**请先读 [首次升级说明](README.md#从-v040-首次升级)。旧项目必须用新版模板入口预览，升级后核对分支范围、项目定制和接入记录。平台保护规则需要单独设置。
+
+## v0.4.0
+
+默认轻量接入，已有 Trellis 的项目自动组合。增加 agent 安装指引和 `scripts/kit show/set/upgrade`。

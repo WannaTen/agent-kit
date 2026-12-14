@@ -5,7 +5,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
-    branches: [{{ default_branch }}]
+    branches: {{ (protected_branches.split() or [default_branch]) | tojson }}
   merge_group:   # 开启合并队列后，在"主干 + 排在前面的 PR + 本 PR"的组合上重跑
 
 concurrency:
@@ -67,7 +67,13 @@ jobs:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}{% endraw %}
         run: |
           if git show "$BASE:scripts/risk" > "$RUNNER_TEMP/risk" 2>/dev/null; then
-            git show "$BASE:.agent-kit/risk-paths" > "$RUNNER_TEMP/risk-paths" 2>/dev/null || : > "$RUNNER_TEMP/risk-paths"
+            git show "$BASE:.agent-kit/risk-paths" > "$RUNNER_TEMP/risk-paths" 2>/dev/null
+            export AGENT_KIT_LOCAL_RULES="$RUNNER_TEMP/risk-paths.local"
+            git show "$BASE:.agent-kit/risk-paths.local" > "$AGENT_KIT_LOCAL_RULES" 2>/dev/null || {
+              # 旧版目标分支还没有项目规则文件。新版缺失时必须失败。
+              if git cat-file -e "$BASE:.agent-kit/branches.json" 2>/dev/null; then exit 1; fi
+              : > "$AGENT_KIT_LOCAL_RULES"
+            }
             export AGENT_KIT_RISK_RULES="$RUNNER_TEMP/risk-paths"
           else
             echo "基线上还没有 scripts/risk（第一次引入），使用 PR 中的版本"

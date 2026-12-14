@@ -20,6 +20,9 @@ _skip_if_exists:
   - "CLAUDE.md"
   - "LESSONS.md"
   - "scripts/smoke"
+  - ".agent-kit/risk-paths.local"
+  - ".agent-kit/.gitignore"
+  - "docs/agent-kit-setup.md"
   - ".github/CODEOWNERS"
   - ".github/pull_request_template.md"
   - ".github/ISSUE_TEMPLATE/task.md"
@@ -40,7 +43,8 @@ _tasks:
       do [ -f "$f" ] && chmod +x "$f"; done 2>/dev/null || true
   - command: "mkdir -p .claude && [ -e .claude/skills ] || ln -s ../.agents/skills .claude/skills"
     when: "{{ not use_trellis }}"
-  - command: "git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b {{ default_branch }}"
+  - command: >-
+      git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b '{{ default_branch | replace("'", "'\\''") }}'
     when: "{{ use_trellis }}"
   # 只在第一次生成时初始化 Trellis；copier update 时 .trellis 已存在，跳过
   - command: >-
@@ -117,8 +121,27 @@ ruff_exclude:
 
 default_branch:
   type: str
-  help: 主干分支名
+  help: 仓库默认分支
   default: main
+  validator: >-
+    {%- if not default_branch or default_branch.startswith('-') or default_branch.split() != [default_branch] or '*' in default_branch -%}填写具体分支名{%- endif -%}
+
+protected_branches:
+  type: str
+  help: 直推也跑 verify 的分支，空格分隔，支持 *（不跨 /）。填写后每个任务须确认目标。留空沿用默认分支
+  default: ""
+  validator: >-
+    {%- for b in protected_branches.split() -%}
+    {%- for c in b -%}
+    {%- if not c.isalnum() and c not in '._/*-' -%}分支模式只支持字母、数字和 . _ / * -{%- endif -%}
+    {%- endfor -%}
+    {%- if '**' in b -%}请用单个 * 匹配同一层级{%- endif -%}
+    {%- endfor -%}
+
+require_target:
+  type: bool
+  help: 即使没有配置额外直推分支，也要求每个任务显式指定合并目标
+  default: false
 
 # 下面几条命令留空时按 stack 生成默认命令。已有项目接入时由 adopt 按项目文件探测后填入，
 # 记在答案文件里，copier update 时脚本按同样的命令重新生成，不会退回默认值。

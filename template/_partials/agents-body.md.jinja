@@ -28,6 +28,8 @@
 {%- endif %}
 {%- endif %}
 
+建任务分支前确认合并目标。按用户指定、已有 {{ pr }} 实际目标、该任务记录和项目约定核对，冲突或不明时先问。新任务用 `scripts/kit target --new` 查询默认值，在任务分支运行 `scripts/kit target <分支名>`。不要用功能分支的 upstream 猜目标。
+
 ## 命令
 
 | 命令 | 什么时候跑 | 做什么 |
@@ -38,7 +40,7 @@
 | `scripts/smoke` | verify 会调 | 从真实入口（CLI / HTTP / 页面）走一遍核心用户路径 |
 | `scripts/risk` | 开 {{ pr }} 前、CI | 判断改动风险等级，检查是否删除或放宽了旧断言 |
 | `scripts/doctor` | verify 会调 | 检查这套 agent 协作配置本身是否完整 |
-| `scripts/kit` | 改命令、主干分支等参数，升级 agent-kit | `set 键=值`、`show`、`upgrade`；不要手改 `.agent-kit/copier-answers.yml` |
+| `scripts/kit` | 改命令、主干分支等参数，升级 agent-kit | `status`、`target`、`set 键=值`、`show`、`upgrade --dry-run`；不要手改 `.agent-kit/copier-answers.yml` |
 
 只报告你**真正跑过**的命令和结果，带上 commit SHA。没跑就说没跑。
 

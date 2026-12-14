@@ -28,7 +28,11 @@ agent-kit-verify:
   extends: .agent-kit
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "{{ default_branch }}"
+{%- for branch in protected_branches.split() %}
+    - if: '$CI_COMMIT_BRANCH =~ /^{{ branch | replace(".", "\\.") | replace("/", "\\/") | replace("*", "[^\\/]*") }}$/'
+{%- else %}
+    - if: {{ ('$CI_COMMIT_BRANCH == ' ~ (default_branch | tojson)) | tojson }}
+{%- endfor %}
   script:
     - scripts/setup
     - scripts/verify
@@ -46,7 +50,13 @@ agent-kit-risk:
       BASE="origin/$target"
       tmp=$(mktemp -d)
       if git show "$BASE:scripts/risk" > "$tmp/risk" 2>/dev/null; then
-        git show "$BASE:.agent-kit/risk-paths" > "$tmp/risk-paths" 2>/dev/null || : > "$tmp/risk-paths"
+        git show "$BASE:.agent-kit/risk-paths" > "$tmp/risk-paths" 2>/dev/null
+        export AGENT_KIT_LOCAL_RULES="$tmp/risk-paths.local"
+        git show "$BASE:.agent-kit/risk-paths.local" > "$AGENT_KIT_LOCAL_RULES" 2>/dev/null || {
+          # 旧版目标分支还没有项目规则文件。新版缺失时必须失败。
+          if git cat-file -e "$BASE:.agent-kit/branches.json" 2>/dev/null; then exit 1; fi
+          : > "$AGENT_KIT_LOCAL_RULES"
+        }
         export AGENT_KIT_RISK_RULES="$tmp/risk-paths"
       else
         echo "目标分支上还没有 scripts/risk（第一次引入），使用 MR 中的版本"

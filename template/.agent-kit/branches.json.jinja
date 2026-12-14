@@ -1,0 +1,5 @@
+{
+  "default": {{ default_branch | tojson }},
+  "require_target": {{ (require_target or protected_branches.split() | length > 0) | tojson }},
+  "push": {{ (protected_branches.split() or [default_branch]) | tojson }}
+}
