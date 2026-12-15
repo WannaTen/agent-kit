@@ -17,7 +17,7 @@
 2. 读 `{{ kb }}/architecture.md`（模块、依赖方向、谁拥有哪份状态）和 `{{ kb }}/code-standards.md`（从过去的错误里总结出的硬规则）。
 {%- if use_trellis %}
 3. 一个任务一个 worktree、一个分支、一个 {{ pr }}。不在别的会话创建的 checkout 里提交。
-4. 非小改动按 `.trellis/workflow.md` 建 Trellis 任务：先写 `prd.md`（用户可见结果、不能变的旧行为、失败场景、怎么验），复杂任务再写 `design.md` / `implement.md`。动共享契约（接口、配置结构、数据格式）的设计写进 `design.md`，合入后用 `trellis-update-spec` 沉淀到 spec。
+4. 非小改动按 `.trellis/workflow.md` 建 Trellis 任务：先写 `prd.md`（用户可见结果、不能变的旧行为、失败场景、怎么验），复杂任务再写 `design.md` / `implement.md`。涉及共享契约时先读 `{{ kb }}/index.md`，在 `design.md` 记录方案和取舍。
 {%- if team_mode %}
 5. 任务必须先在 issue 上认领（assign 给自己或写评论），再建 Trellis 任务。
 {%- endif %}
@@ -44,17 +44,23 @@
 
 只报告你**真正跑过**的命令和结果，带上 commit SHA。没跑就说没跑。
 
+## 规范维护
+
+- **项目规范默认只读。** 仅在长期约束发生变化、有证据表明原规则过时或矛盾、或 `retro` 将重复问题提炼成规则时修改。代码与规范冲突先排查实现，不能为当前实现放宽规范。
+- 先问「下次做别的任务，开发者必须遵守什么？」职责、依赖方向、状态归属或对外契约变化时，在同一 {{ pr }} 内只修订受影响的条目，更新 `{{ kb }}/architecture.md`。新增文件本身无需登记。优先改原条目并链接权威来源，避免按功能追加章节。
+- {% if use_trellis %}需求、局部设计留在任务的 `prd.md` / `design.md`{% else %}需求、局部实现留在任务或 {{ pr }} 描述，影响共享部分的设计取舍用 `decision` 记录{% endif %}。用法、开关和部署写进对应 README。单次教训先记 `LESSONS.md`。接入后只通过 `retro` 或专门的规范 {{ pr }} 修改 `{{ kb }}/code-standards.md`。
+
 ## 完成的定义
 
 {% if use_trellis -%}
 - `trellis-check` 通过，并且它跑的是 `scripts/check`（它结束时 hook 会再跑一次 `scripts/check`，不过会被打回）。
 - 提交前 `scripts/verify` 在 HEAD 上通过；`prd.md` 里的用户可见结果按 `verify` skill 亲自走过一遍并给出证据。
-- `trellis-update-spec` 已判断过要不要沉淀新知识；改了模块边界或架构，已更新 `{{ kb }}/architecture.md`。
+- Trellis 3.3 必须用 `trellis-update-spec` 按 `{{ kb }}/index.md` 判断是否需要更新。无需更新是常态，说明理由即可完成，不改文件、不加占位。
 - 要合进主干：用 `ship` skill 开 {{ pr }}，描述按 `{{ pr_template }}` 填写，包含 verify 证据和 `scripts/risk` 的结果。
 {%- else -%}
 - `scripts/verify` 在当前 HEAD 上通过。
 - 任务里写的用户可见结果，你亲自走过一遍（`verify` skill），并给出证据（命令输出、截图、请求响应）。
-- 改了模块边界、共享接口或架构，已同步更新 `docs/architecture.md`；做了有取舍的设计决定，已写 `docs/decisions/`。
+- 按「规范维护」核对代码和规范。没有长期约束变化或纠错、复盘依据时，保持规范不变。
 - {{ pr }} 描述按 `{{ pr_template }}` 填写，包括 `scripts/risk` 的结果。
 {%- endif %}
 
@@ -75,7 +81,7 @@
 - `{{ kb }}/code-standards.md` — 硬规则，大多从 `LESSONS.md` 升级而来
 {%- if use_trellis %}
 - `{{ kb }}/verification.md` — 怎样验证（trellis-check 和 verify 共用）
-- `.trellis/spec/` 其他目录 — 按层的编码规范（Trellis 管理，`trellis-update-spec` 持续补充）
+- `.trellis/spec/` 其他目录 — 按层的编码规范和可验证的技术契约
 - `.trellis/tasks/` — 任务的 PRD、设计、进度；`.trellis/workspace/` — 每个开发者的工作日志
 {%- else %}
 - `docs/decisions/` — 设计决定和理由（为什么这样做、放弃了什么）

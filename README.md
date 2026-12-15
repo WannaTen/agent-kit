@@ -136,7 +136,15 @@ git diff
 scripts/doctor --strict && scripts/verify
 ```
 
-`--source` 会让后续更新使用新路径，适用于旧路径已失效的项目。旧版的 `default_branch` 和已有 `risk-paths` 内容会保留。提交升级后按上节调整默认分支和直推范围，将项目规则逐步移到 `risk-paths.local`，先核对首条匹配顺序。旧项目请根据接入提交补录报告。
+`--source` 会让后续更新使用新路径，适用于旧路径已失效的项目。旧版的 `default_branch` 会保留。升级涉及架构风险提级时，使用新版模板的入口可保留旧 `risk-paths` 末尾原样追加的规则。改过原规则导致冲突时请先核对差异。提交升级后按上节调整默认分支和直推范围，将项目规则逐步移到 `risk-paths.local`，先核对首条匹配顺序。旧项目请根据接入提交补录报告。
+
+### 规范维护与审批
+
+日常任务默认只读项目规范。收尾时判断长期约束是否变化、是否有证据纠正错误，或是否由复盘提炼规则。新增文件、修复一次 bug、增加功能开关本身都不要求改架构文档。Trellis 3.3 可以得出无需更新的结论。具体边界见生成的 `AGENTS.md`，实现细节归任务设计，用法归 README。
+
+`ship` 同时检查遗漏和过度记录。只有改动规范的 PR/MR 才单列「规范变更」。`gc` 定期识别重复说明，独立提交精简建议。轻量模式的架构与代码规范、Trellis 的项目层规范默认高风险。项目规则优先，注意核对 `.agent-kit/risk-paths.local` 中的宽泛匹配。
+
+**多人项目升级**会保留项目原有架构文档、PR/MR 模板和 CODEOWNERS。请核对架构和代码规范的负责人。Trellis 项目还需覆盖 `/.trellis/spec/project/index.md`、`/.trellis/spec/project/verification.md`。可给每个文件单列负责人，也可给同一负责人管理的目录写一条 `/.trellis/spec/project/ @team`，用实际负责人替换示例。缺失时 `doctor` 会报错。它只检查显式条目和直接上级目录，无法验证平台上的权限、复杂匹配或审批状态。高风险提示不会自动阻止合并，需在实际目标分支开启代码所有者审批或人工确认。
 
 ## 装进项目的东西
 
@@ -163,7 +171,7 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 - skills：Trellis 的 `.claude/skills` 和 `.agents/skills` 内容不同，不能用符号链接；agent-kit 的 4 个 skill 两处各放一份。Codex 和 Droid 直接读 `.agents/skills`，不再复制。
 - 去重：不装 `task-start`、`decision`（由 Trellis 的任务、PRD、design.md 代替）；保留 `verify`（走真实用户路径）、`ship`（Trellis 到本地提交为止）、`retro`、`gc`（跨任务，Trellis 没有）。
 - 项目知识放在 `.trellis/spec/project/`（architecture、code-standards、verification），这一层 Trellis 不管，`trellis update` 不会覆盖。
-- ruff 不检查 Trellis 自带的 Python 脚本；`scripts/risk` 把 `.trellis/tasks`、`workspace` 记为低风险，spec 记为中风险，Trellis 流程文件记为高风险。
+- ruff 不检查 Trellis 自带的 Python 脚本；`scripts/risk` 把 `.trellis/tasks`、`workspace` 记为低风险，项目层 spec 记为高风险，其他层 spec 记为中风险，Trellis 流程文件记为高风险。
 - `scripts/doctor` 会检查合并状态。以后 `trellis update` 覆盖掉 agent-kit 的 hook，或有人直接改了 AGENT-KIT 块，doctor 会报错，`scripts/setup` 能修复。CI 里（设置了 `CI` 环境变量）`scripts/setup` 只装依赖、不做这种修复，否则提交进来的不一致会在 CI 里被悄悄修好、查不出来。
 
 几个值得一提的设计：

@@ -140,6 +140,28 @@ def relocate(repo, source):
     raise SystemExit("缺少 _src_path")
 
 
+def keep_appended_rules(repo, old):
+    """旧模板最后一行的架构规则已前移。仅消解这一行删除与项目纯追加的冲突。"""
+    path = Path(".agent-kit/risk-paths")
+    original = (old / path).read_bytes()
+    current = path.read_bytes()
+    if not current.startswith(original) or len(current) == len(original):
+        return False
+    tail = current[len(original):]
+    merged = (repo / path).read_bytes()
+    for kb, high in [(b"docs", b"high docs/architecture.md"),
+                     (b".trellis/spec/project", b"high .trellis/spec/project/*")]:
+        last = b"medium " + kb + b"/architecture.md\n"
+        conflict = b"<<<<<<< before updating\n" + last + tail + b"=======\n>>>>>>> after updating\n"
+        if original.endswith(last) and merged.endswith(conflict):
+            prefix = merged[:-len(conflict)]
+            if high in prefix.splitlines() and b"<<<<<<< " not in prefix:
+                (repo / path).write_bytes(prefix + tail)
+                print("已保留旧版 risk-paths 末尾追加的项目规则，请核对匹配顺序")
+                return True
+    return False
+
+
 def update(opts, tmp):
     head = clean()
     repo = tmp / "project"
@@ -156,6 +178,9 @@ def update(opts, tmp):
         flags.extend(["-d", kv])
     copier("update", *flags, cwd=repo)
     conflicts = paths(repo, "diff", "--name-only", "--diff-filter=U")
+    rules = Path(".agent-kit/risk-paths")
+    if rules in conflicts and keep_appended_rules(repo, tmp / "old"):
+        conflicts.remove(rules)
     git("add", "-A", cwd=repo)
     diff = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", head]
     changed = paths(repo, *diff, "--name-only")

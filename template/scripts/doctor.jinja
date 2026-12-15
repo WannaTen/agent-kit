@@ -168,8 +168,15 @@ if [ -z "$co" ]; then
   fail "多人模式需要 {{ codeowners }}"
 else
   grep -q 'AGENT_KIT_TODO' "$co" && warn "${co} 还没填负责人"
-  for p in /AGENTS.md /scripts/ /{{ '.gitlab' if vcs == 'gitlab' else '.github' }}/ /{{ kb }}/code-standards.md{% if use_trellis %} /.trellis/workflow.md{% endif %}; do
-    grep -qE "^${p}[[:space:]]" "$co" || fail "${co} 没有覆盖 $p"
+  # 只核对显式路径或直接上级目录的负责人声明，审批权限由平台验证。
+  for p in /AGENTS.md /scripts/ /{{ '.gitlab' if vcs == 'gitlab' else '.github' }}/ /{{ kb }}/code-standards.md /{{ kb }}/architecture.md{% if use_trellis %} /.trellis/workflow.md /{{ kb }}/index.md /{{ kb }}/verification.md{% endif %}; do
+    awk -v path="$p" '
+      BEGIN { dir=path; sub(/[^/]+$/, "", dir) }
+      $1 == path || (dir != "/" && ($1 == dir || $1 == dir "*")) {
+        assigned = (NF >= 2 && $2 !~ /^#/)
+      }
+      END { exit !assigned }
+    ' "$co" || fail "${co} 没有覆盖 $p 或缺少负责人，请补充路径和负责人"
   done
 fi
 {%- endif %}

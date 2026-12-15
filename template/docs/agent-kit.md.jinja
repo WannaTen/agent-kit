@@ -16,7 +16,7 @@
 | 参数和升级 | `scripts/kit`、`.agent-kit/copier-answers.yml` | 改命令、分支等参数，升级 agent-kit |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh`{% if use_trellis %}（Claude Code 的主会话 Stop 和 trellis-check 子 agent 结束时都会跑；Droid 只在主会话 Stop 时跑，由 `.factory/settings.json` 调用）{% elif droid %}（Claude Code 和 Droid 的 Stop hook 都调用它，分别配在 `.claude/settings.json`、`.factory/settings.json`）{% endif %} | 让错误早点暴露；不是最终判定 |
 | 最终判定 | `{{ ci_file }}`{% if vcs == "gitlab" %}（根目录 `.gitlab-ci.yml` include 它）+ 保护分支和「流水线必须成功」{% else %} + 分支保护{% endif %} | 只有 CI 绿的能进主干 |
-{% if use_trellis %}| 任务流程 | `.trellis/workflow.md`、`.trellis/tasks/`、`trellis-*` skills 和子 agent | 规划 → 实现 → 检查 → 沉淀 spec → 提交 → finish-work |
+{% if use_trellis %}| 任务流程 | `.trellis/workflow.md`、`.trellis/tasks/`、`trellis-*` skills 和子 agent | 规划 → 实现 → 检查 → 判断是否更新 spec → 提交 → finish-work |
 | 交付和回路 | agent-kit skills（`.agents/skills/` 和 `.claude/skills/` 各一份，`scripts/sync-agent-config` 同步；Codex、Droid 直接读 `.agents/skills/`） | verify、ship、retro、gc |
 {% else %}| 工作流 | `.agents/skills/`（`.claude/skills` 链接过去；Codex、Droid 直接读 `.agents/skills/`） | task-start → verify → ship；retro、gc、decision |
 {% endif %}
@@ -59,11 +59,19 @@
 - 多分支项目可运行 `scripts/kit set default_branch=main 'protected_branches=main dev_* release_*'`。空格分隔，单个星号不跨目录。该列表整体替换直推范围，也开启逐任务确认。仅需确认时设 `require_target=true`。
 - `.agent-kit/risk-paths.local` 随项目提交，先于模板的 `risk-paths` 匹配，第一条生效。合入前的 CI 用目标分支的规则。smoke、架构文档和接入报告由项目维护。
 
+## 规范维护
+
+遵守 `AGENTS.md` 的「规范维护」。例如新增一个可选复核步骤，通常只需更新代码、测试、任务设计和使用说明。若它改变了谁可以控制共享资源，才需要修订架构中的状态归属。
+
+`ship` 双向核对长期约束和实现。改动规范时，在 {{ pr }} 中单列「规范变更」，说明变更类型、前后差异、依据和影响。没有改动就省略。每周 `gc` 检查冗余和漂移，精简单独评审。
+
+{% if use_trellis %}`.trellis/spec/project/` 下的项目规范默认高风险，其他层的 spec 默认中风险。{% else %}`docs/architecture.md` 和 `docs/code-standards.md` 默认高风险。{% endif %}风险分级只作提示。{% if team_mode %}项目级规范变更在合并前需代码所有者批准。升级会保留已有 CODEOWNERS，按 `scripts/doctor` 的提示在生效的文件中补齐负责人。审批是否强制执行取决于平台设置。{% endif %}
+
 ## 日常：一个任务怎么走
 
 {% if use_trellis %}1. **开工**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree（`scripts/setup`），按 `.trellis/workflow.md` 建 Trellis 任务。`prd.md` 写验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
 2. **实现和检查**：`trellis-implement` 写代码，`trellis-check` 对照 spec 检查并跑 `scripts/check`；它结束时 hook 会再跑一次 `scripts/check`，不过会被打回（Claude Code；Droid 的子 agent 结束时没有这道检查）。主会话结束时 Stop hook 也会检查（Claude Code 和 Droid）；其他 agent 在 pre-push 时被拦。
-3. **verify**：提交前跑 `scripts/verify`，按 `verify` skill 实际走一遍用户路径，给出带 commit SHA 的证据。然后 `trellis-update-spec`、提交、`finish-work`。
+3. **verify**：提交前跑 `scripts/verify`，按 `verify` skill 实际走一遍用户路径，给出带 commit SHA 的证据。然后用 `trellis-update-spec` 按 `{{ kb }}/index.md` 判断是否需要更新。无需更新时说明理由即可，再提交并执行 `finish-work`。
 4. **ship**：确认合并目标和同步方式、重跑 verify、跑 `scripts/risk`、开 {{ pr }}。{% else %}1. **task-start**：{% if team_mode %}在 issue 上认领，{% endif %}开独立 worktree，写下验收条件（用户看到什么、什么不能变、失败场景、怎么验）。
 2. **写代码**：每次改完跑 `scripts/check`。Claude Code{% if droid %} 和 Droid{% endif %} 的 Stop hook 会在 check 不过时拦住 agent，其他 agent 在 pre-push 时被拦。
 3. **verify**：跑 `scripts/verify`，实际走一遍用户路径，给出带 commit SHA 的证据。

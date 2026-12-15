@@ -34,6 +34,13 @@ git config core.hooksPath .githooks
 save legacy
 mv "$work/old" "$work/moved"
 upgrade=("$cli" upgrade --source "$work/new" --ref HEAD)
+# 真正改过模板原有规则时，不能当成纯追加，也不能默默按模板覆盖。
+git checkout -qb edit-rule
+sed -i 's|^medium docs/architecture.md|low docs/architecture.md|' .agent-kit/risk-paths
+save edited
+reject '冲突' "${upgrade[@]}" --dry-run
+clean
+git checkout -q main
 reject 'unrecognized arguments' "${upgrade[@]}" --dry-ru
 "${upgrade[@]}" --dry-run --diff > "$work/preview"
 grep -q 'diff --git a/scripts/kit' "$work/preview"
@@ -42,6 +49,11 @@ clean
 [ "$(git config core.hooksPath)" = .githooks ]
 "${upgrade[@]}"
 grep -q '自定义事项' AGENTS.md
+grep -q '项目规范默认只读' AGENTS.md
+grep -q '仅当规范有改动' .agents/skills/ship/SKILL.md
+grep -q '已保留旧版 risk-paths' "$work/preview"
+grep -q '^high docs/architecture.md$' .agent-kit/risk-paths
+git diff --exit-code HEAD -- docs/architecture.md .gitlab/merge_request_templates/Default.md
 grep -q '自定义规范' docs/code-standards.md
 grep -q 'src/ledger' .agent-kit/risk-paths
 grep -q '"Read"' .claude/settings.json

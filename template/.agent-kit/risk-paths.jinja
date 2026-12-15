@@ -5,8 +5,8 @@
 low .trellis/tasks/*
 low .trellis/workspace/*
 # 项目硬规则：高风险（必须排在 .trellis/spec/* 前面）
-high .trellis/spec/project/code-standards.md
-# 其他 spec 由 trellis-update-spec 频繁补充：中风险
+high .trellis/spec/project/*
+# 其他层的规范：中风险
 medium .trellis/spec/*
 # Trellis 的流程、脚本、配置：改了等于改流程
 high .trellis/*
@@ -21,6 +21,7 @@ low scripts/smoke
 high AGENTS.md
 high CLAUDE.md
 {% if not use_trellis %}high docs/code-standards.md
+high docs/architecture.md
 {% endif %}high scripts/*
 {% if vcs == "gitlab" %}high .gitlab/*
 high .gitlab-ci.yml
@@ -39,4 +40,3 @@ medium pyproject.toml
 medium package.json
 medium uv.lock
 medium package-lock.json
-medium {{ kb }}/architecture.md

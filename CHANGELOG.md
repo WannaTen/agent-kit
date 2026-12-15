@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- 项目规范默认只读。收尾先判断长期约束是否变化，`ship` 双向核对，`gc` 提出精简建议。仅修改规范时在 PR/MR 里单列「规范变更」。
+- 轻量模式的架构文档和 Trellis 项目层规范提为高风险。多人项目升级后请按 [规范维护与审批](README.md#规范维护与审批) 补齐现有 CODEOWNERS，平台审批仍需另行启用。
+
 - 任务分支可以分别指定合并目标。多分支项目用 `protected_branches` 配置 GitHub 和 GitLab 的直推检查，或用 `require_target=true` 单独开启目标确认。ship 遵循项目同步和合并规则。
 - 新增 `scripts/kit status`、`target`。升级和改参数支持 `--dry-run`、`--diff`，先在临时副本检查冲突和定制删除。管理脚本及本地、CI 自检需要 Python 3。
 - `.agent-kit/risk-paths.local` 和 `docs/agent-kit-setup.md` 由项目维护。旧规则保留在原文件，迁移时注意项目规则优先。doctor 增加必需脚本、技能、Stop 配置、规则、CI 入口和补丁残留检查。

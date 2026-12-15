@@ -50,6 +50,11 @@ expect_out "  失败信息指向缺失的数据" "list 缺少第一项"
 git checkout -q -- .
 
 echo "== 4. scripts/risk"
+grep -q '项目规范默认只读' AGENTS.md && grep -q '仅当规范有改动' .agents/skills/ship/SKILL.md && grep -q '规范冗余' .agents/skills/gc/SKILL.md \
+  && ok "  轻量模式开工、交付、清理都有规范边界" || bad "  轻量模式缺少规范维护提示"
+echo '新增职责' >>docs/architecture.md
+scripts/risk --base main >"$work/out" 2>&1; expect_out "  轻量模式架构变更高风险" "高风险路径：docs/architecture.md"
+git restore docs/architecture.md
 git checkout -q -b weaken
 sed -i '/assert items ==/d' tests/test_todo.py; git commit -qam "删一条断言"
 expect_ok "  普通模式只报告" scripts/risk --base main
@@ -121,6 +126,10 @@ echo '见 `docs/不存在.md`' >> AGENTS.md
 expect_fail "  AGENTS.md 引用了不存在的文件" scripts/doctor; cp "$work/AGENTS.bak" AGENTS.md
 sed -i '/^description:/d' .agents/skills/gc/SKILL.md
 expect_fail "  skill 缺 description" scripts/doctor; git checkout -q -- .agents
+sed -i 's|^/docs/architecture.md .*|/docs/architecture.md # 暂无负责人|' .github/CODEOWNERS
+expect_fail "  架构条目没有实际负责人时拒绝" scripts/doctor
+expect_out "  指出缺少架构负责人" '没有覆盖 /docs/architecture.md'
+git restore .github/CODEOWNERS
 sed -i '\#^/scripts/#d' .github/CODEOWNERS
 expect_fail "  CODEOWNERS 没覆盖 scripts/" scripts/doctor; git checkout -q -- .github
 rm .claude/skills; mkdir .claude/skills
@@ -287,6 +296,23 @@ expect_fail "  初始化未完成时 doctor --strict 失败" scripts/doctor --st
 python_app "$T"
 git status --short .trellis .claude .codex .factory | grep -q . && bad "  python_app 改动了 Trellis 文件" || ok "  没有改动 Trellis 自带的文件"
 expect_ok "  scripts/verify 通过（ruff 不检查 Trellis 自带脚本）" scripts/verify
+grep -q "无需更新是常态" AGENTS.md && grep -q '收尾回复' .trellis/spec/project/index.md && grep -q '规范变更' .claude/skills/ship/SKILL.md \
+  && ok "  Trellis 3.3 允许无需更新，ship 按需说明" || bad "  Trellis 规范判断指引不完整"
+for name in architecture code-standards index verification; do
+  spec=.trellis/spec/project/$name.md
+  echo '变更规范' >>"$spec"
+  scripts/risk --base HEAD >"$work/out" 2>&1
+  expect_out "  项目层 $name 属于高风险" "高风险路径：$spec"
+  git restore "$spec"
+  sed -i "\#^/$spec #d" .github/CODEOWNERS
+  expect_fail "  缺少 $name 负责人" scripts/doctor
+  expect_out "  明确指出 $name 路径" "没有覆盖 /$spec"
+  git restore .github/CODEOWNERS
+done
+sed -i '\#^/.trellis/spec/project/#d' .github/CODEOWNERS
+echo '/.trellis/spec/project/ @alice' >> .github/CODEOWNERS
+expect_ok "  接受项目规范目录统一负责人" scripts/doctor --strict
+git restore .github/CODEOWNERS
 expect_ok "  Trellis 自己的任务脚本可用" python3 .trellis/scripts/task.py list
 
 # 模拟 trellis update 覆盖了 settings.json，丢掉 agent-kit 的 hook

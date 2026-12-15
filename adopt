@@ -773,8 +773,8 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，先提交，再用 `scripts/kit set test_cmd=\"…\"` 改对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有；写法见 `docs/agent-kit.md`「改命令和其他参数」）。不要手改答案文件（不会生效），也不要只改脚本（答案和脚本对不上，以后会冲突）。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
 3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
 4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
-5. **写架构文档。** 根据代码填 `{kb}/architecture.md`：模块、依赖方向、数据归属、对外契约、核心用户路径。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
-6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 里的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
+5. **写架构文档。** 核对 `{kb}/architecture.md`，只补缺失的模块职责、依赖方向、数据归属、对外契约和核心用户路径。保留现有有效内容，避免逐文件登记、复述功能实现或配置用法。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
+6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 中跨任务有效的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
 7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
 8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths.local`（旧模板没有此文件时用 `.agent-kit/risk-paths`）：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
 {"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else "9. （不用 Trellis，跳过。）"}

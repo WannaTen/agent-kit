@@ -46,7 +46,7 @@ scripts/setup
 然后按生成的 `docs/agent-kit.md`「初始化验收」做能在本地做的几项：
 
 1. 项目已经有一条能用的用户路径（哪怕只是 `--help`）：写 `scripts/smoke`，从真实入口走一遍，并故意改坏一处确认 smoke 会失败。还没有任何功能：smoke 留到第一个功能做完，在报告里写明。
-2. 写 `docs/architecture.md`（Trellis 模式在 `.trellis/spec/project/architecture.md`）。还没有代码时只写打算怎么分模块，标明是计划。
+2. 写 `docs/architecture.md`（Trellis 模式在 `.trellis/spec/project/architecture.md`）。只记录长期的模块职责、依赖、数据归属和契约。实现步骤留给任务设计，开关与部署写在 README。还没有代码时只写打算怎么分模块，标明是计划。
 3. `scripts/doctor`；能做到的话 `scripts/doctor --strict && scripts/verify`。
 4. 填写第 6 节的项目接入报告。
 5. 提交：`git add -A && git commit -m "接入 agent-kit"`。
