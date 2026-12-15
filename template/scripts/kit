@@ -11,6 +11,8 @@ import tempfile
 
 ANSWERS = Path(".agent-kit/copier-answers.yml")
 POLICY = Path(".agent-kit/branches.json")
+PROJECT_RULES = Path(".agent-kit/project-rules.md")
+RISK_RULES = Path(".agent-kit/risk-paths.local")
 KEYS = """project_name project_description stack team_mode owners use_trellis droid trellis_platforms
 default_branch protected_branches require_target install_cmd lint_cmd test_cmd test_fast_cmd
 build_cmd vcs ci_image ci_tags""".split()
@@ -84,6 +86,24 @@ def customizations(old, answers=ANSWERS):
             and p.relative_to(old) != ANSWERS and content(p) != content(p.relative_to(old))}
 
 
+def show_rules():
+    """只读本地规则，列出专项规范的位置，不执行文件中的命令。"""
+    print(f"项目专属规则 · {PROJECT_RULES}")
+    print(PROJECT_RULES.read_text(encoding="utf-8").rstrip())
+    print(f"\n项目风险路径 · {RISK_RULES}")
+    entries = [line for line in RISK_RULES.read_text(encoding="utf-8").splitlines()
+               if line.partition("#")[0].strip()]
+    print("\n".join(entries) or "未添加项目风险路径")
+    trellis = Path(".agent-kit/AGENTS.kit.md").is_file()
+    kb = Path(".trellis/spec/project") if trellis else Path("docs")
+    sources = [Path("AGENTS.md"), kb / "architecture.md", kb / "code-standards.md"]
+    if trellis:
+        sources.extend([kb / "index.md", kb / "verification.md"])
+    print("\n其他规范和约定")
+    for path in sources:
+        print(" ", path, "" if path.is_file() else "（缺失）")
+
+
 def status(details):
     print("agent-kit", version(Path.cwd()), " 当前分支", git("branch", "--show-current") or "(detached)")
     policy = json.loads(POLICY.read_text())
@@ -96,9 +116,9 @@ def status(details):
     for name in (".claude/settings.json", ".factory/settings.json"):
         if Path(name).is_file():
             print(name, "Stop 配置见下方自检，客户端触发未验证")
-    local = Path(".agent-kit/risk-paths.local")
-    if local.is_file():
-        print("项目风险规则", sum(bool(s.partition("#")[0].strip()) for s in local.read_text().splitlines()), "条")
+    print("项目专属规则", PROJECT_RULES, "（scripts/kit rules）")
+    if RISK_RULES.is_file():
+        print("项目风险规则", sum(bool(s.partition("#")[0].strip()) for s in RISK_RULES.read_text().splitlines()), "条")
     report = Path("docs/agent-kit-setup.md")
     print("接入报告", report if report.is_file() else "未记录",
           "待补录" if report.is_file() and "（待填写）" in report.read_text() else "")
@@ -223,6 +243,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("show", help="查看参数")
+    commands.add_parser("rules", help="查看项目专属规则、风险路径和专项规范位置")
     commands.add_parser("status", allow_abbrev=False, help="本地自检").add_argument("--customizations", action="store_true")
     target = commands.add_parser("target", help="查看或记录当前任务的合并目标", allow_abbrev=False)
     mode = target.add_mutually_exclusive_group()
@@ -252,6 +273,8 @@ def main():
         parser.error(f"没有 {ANSWERS}")
     if opts.cmd == "target":
         print(branch_target(opts.branch, new=opts.new, base=opts.base, clear=opts.clear))
+    elif opts.cmd == "rules":
+        show_rules()
     elif opts.cmd == "show":
         for line in ANSWERS.read_text().splitlines():
             if not line.startswith(("#", "_")):

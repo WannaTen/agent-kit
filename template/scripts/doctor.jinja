@@ -32,7 +32,11 @@ else
 fi
 grep -q '^@AGENTS.md' CLAUDE.md 2>/dev/null || fail "CLAUDE.md 应当只导入 AGENTS.md（内容为 @AGENTS.md），避免两份规则分叉"
 
-# 2. 知识文件
+# 2. 项目规则和知识文件
+rules=.agent-kit/project-rules.md
+[ -f "$rules" ] && [ -s "$rules" ] || fail "缺少 $rules 或文件为空"
+git check-ignore -q "$rules" && fail "$rules 被 git 忽略，请加入版本控制"
+grep -Fq "$rules" AGENTS.md 2>/dev/null || fail "AGENTS.md 缺少项目规则入口 $rules"
 for f in {{ kb }}/architecture.md {{ kb }}/code-standards.md LESSONS.md docs/agent-kit.md{% if use_trellis %} {{ kb }}/index.md {{ kb }}/verification.md{% endif %}; do
   [ -f "$f" ] || fail "缺少 $f"
 done
@@ -133,7 +137,7 @@ done
 
 # 5c. copier update 留下的冲突标记：脚本里有它就跑不起来，文档里有它 agent 会读到两份互相矛盾的规则
 conflicted=""
-for f in $kit_scripts AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/copier-answers.yml docs/agent-kit-setup.md {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
+for f in $kit_scripts "$rules" AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/copier-answers.yml docs/agent-kit-setup.md {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
   [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicted="$conflicted $f"
 done
 [ -z "$conflicted" ] || fail "有未解决的合并冲突（copier update 留下的 <<<<<<< 标记）：${conflicted# }。改参数要用 scripts/kit set，见 docs/agent-kit.md「改命令和其他参数」"
@@ -169,9 +173,9 @@ if [ -z "$co" ]; then
 else
   grep -q 'AGENT_KIT_TODO' "$co" && warn "${co} 还没填负责人"
   # 只核对显式路径或直接上级目录的负责人声明，审批权限由平台验证。
-  for p in /AGENTS.md /scripts/ /{{ '.gitlab' if vcs == 'gitlab' else '.github' }}/ /{{ kb }}/code-standards.md /{{ kb }}/architecture.md{% if use_trellis %} /.trellis/workflow.md /{{ kb }}/index.md /{{ kb }}/verification.md{% endif %}; do
+  for p in /AGENTS.md "/$rules" /scripts/ /{{ '.gitlab' if vcs == 'gitlab' else '.github' }}/ /{{ kb }}/code-standards.md /{{ kb }}/architecture.md{% if use_trellis %} /.trellis/workflow.md /{{ kb }}/index.md /{{ kb }}/verification.md{% endif %}; do
     awk -v path="$p" '
-      BEGIN { dir=path; sub(/[^/]+$/, "", dir) }
+      BEGIN { dir=path; sub(/[^\/]+$/, "", dir) }
       $1 == path || (dir != "/" && ($1 == dir || $1 == dir "*")) {
         assigned = (NF >= 2 && $2 !~ /^#/)
       }

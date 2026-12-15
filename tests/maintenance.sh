@@ -49,6 +49,9 @@ clean
 [ "$(git config core.hooksPath)" = .githooks ]
 "${upgrade[@]}"
 grep -q '自定义事项' AGENTS.md
+grep -Fq '.agent-kit/project-rules.md' AGENTS.md
+scripts/kit rules > "$work/rules"
+grep -Fq '.agent-kit/project-rules.md' "$work/rules"
 grep -q '项目规范默认只读' AGENTS.md
 grep -q '仅当规范有改动' .agents/skills/ship/SKILL.md
 grep -q '已保留旧版 risk-paths' "$work/preview"

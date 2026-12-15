@@ -5,7 +5,8 @@
 #     - local: .gitlab/agent-kit.gitlab-ci.yml
 #
 # 作业放在 test 阶段：根文件定义了 stages 的话，里面要有 test。
-# 镜像和 runner tags 来自 .agent-kit/copier-answers.yml 的 ci_image、ci_tags。改它们用 scripts/kit set（见 docs/agent-kit.md「改命令和其他参数」），不要手改答案文件。
+# 镜像和 runner tags 来自 .agent-kit/copier-answers.yml 的 ci_image、ci_tags。
+# 请用 scripts/kit set 修改，见 docs/agent-kit.md「改命令和其他参数」。不要手改答案文件。
 # 设置 → 合并请求里打开「流水线必须成功」，这两个作业才是合并前的最终判定。
 
 .agent-kit:

@@ -1,26 +1,17 @@
 ---
 name: task-start
-description: 开始一个新任务时使用：认领任务、建独立 worktree、在动手前写清验收条件。用户说"开始做 X""接这个 issue"时加载。
+description: 开始新的开发任务时确认范围、分支和验收条件。问答、已有任务续做和错字修订跳过。
 ---
 
-# 开始一个任务
+# 开始开发
 
-1. **确认任务来源只有一个。**{% if team_mode %} 任务必须对应一个 issue。{% if vcs == "gitlab" %}用 `glab issue view <号> --comments` 看是否已有人认领（assignee 或评论）。已被别人认领就停下来问人。没被认领就 `glab issue update <号> --assignee +<你的用户名>`，并 `glab issue note <号> -m "开始处理"`。{% else %}用 `gh issue view <号>` 看是否已有人认领（assignee 或评论）。已被别人认领就停下来问人。没被认领就 `gh issue edit <号> --add-assignee @me`，并评论"开始处理"。{% endif %}{% else %} 有 issue 就用 issue；没有就在 {{ pr }} 描述里写任务。{% endif %}
-2. **先确认任务的合并目标。** 按用户指定、已有 {{ pr }} 实际目标、当前任务记录、项目明确规则核对，冲突时请人确认。新任务没有指定时用 `scripts/kit target --new` 查询单主干默认值，不能继承别的任务的目标。多分支项目不清楚就问，无人值守时停下报告。用确认的短分支名设置 shell 变量 `target`。
-   **隔离 checkout。** 如果当前 checkout 不是专门为这个任务建的（例如在主干上，或别的会话在用），新建 worktree：
+1. 遵守 `.agent-kit/project-rules.md`。{% if team_mode %}核对 issue 认领状态{% if vcs == "gitlab" %}（`glab issue view <号> --comments`）{% else %}（`gh issue view <号> --comments`）{% endif %}。他人已认领时先确认，未认领时{% if vcs == "gitlab" %}用 `glab issue update <号> --assignee +<你的用户名>`{% else %}用 `gh issue edit <号> --add-assignee @me`{% endif %} 认领。{% endif %}复用已有验收条件，只补缺失的用户结果、兼容要求和验证方法。
+2. 建分支前按用户指定、已有 {{ pr }} 实际目标、项目约定核对目标。未指定时用 `scripts/kit target --new`。目标不明或冲突就先问，无人值守时停下报告。不要从 upstream 猜。将确认的短分支名记作 `target`。
+3. 已有独立 checkout 就复用。否则设置任务短名 `name`，按以下步骤建 worktree，任一步失败即停。
    ```sh
    git fetch --prune origin
-   git worktree add ../$(basename "$PWD")-<短名> -b <短名> "origin/$target"
-   cd ../$(basename "$PWD")-<短名> && scripts/setup
-   # 在任务分支上记录目标，已有独立 checkout 也执行这一行
-   scripts/kit target "$target"
+   git worktree add -b "$name" "../$name" "origin/$target"
+   cd "../$name" && scripts/setup
    ```
-   一个 checkout 只属于创建它的会话。不要在别的会话的 checkout 里提交。
-3. **动手前写下验收条件**（写进 issue 或 {{ pr }} 描述草稿）：
-   - 用户最终能看到/做到什么（具体到操作和结果）
-   - 哪些已有行为不能变
-   - 主要失败场景（错误输入、重复操作、重启、旧数据）
-   - 怎么验：哪条 smoke、哪些测试、要手动走哪条路径
-4. **会动共享契约吗？**（公共 API、配置结构、数据库 schema、跨模块接口）会的话先用 `decision` skill 记录方案，{% if team_mode %}并让对应所有者确认，{% endif %}最好先单独合一个"接口 + 兼容测试"的小 {{ pr }}，再做实现。
-5. 读 `docs/architecture.md` 里和这次改动相关的部分，以及 `docs/code-standards.md`。
-6. 先跑一次 `scripts/check`，确认起点是绿的。起点就是红的，先报告，不要在红的基础上开发。
+   在任务分支执行 `scripts/kit target "$target"`。
+4. 涉及共享契约时，先看 `docs/decisions/` 中相关决定，{% if team_mode %}请对应负责人确认，{% endif %}用 `decision` 记录新取舍。改代码前跑 `scripts/check`，基线失败先报告。

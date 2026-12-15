@@ -1,95 +1,31 @@
 {%- if use_trellis %}<!-- AGENT-KIT:START -->
-<!-- 由 agent-kit 管理（来源 .agent-kit/AGENTS.kit.md，scripts/sync-agent-config 同步）。不要直接改这一块；项目自己的说明写在文件末尾。 -->
+<!-- agent-kit 管理此块。项目说明写在块外。 -->
 {% endif -%}
 # {{ project_name }}
 
 {{ project_description }}
 
-{% if use_trellis -%}
-这份文件是所有 coding agent 和人的共同入口。上面的 Trellis 块管**任务怎么做**（规划、实现、检查、收尾），这一块管**怎样算合格**（检查命令、门禁、硬规则）。知识在 `{{ kb }}/` 和 `.trellis/spec/`，判定在 `scripts/` 和 CI。
-{%- else -%}
-这份文件是所有 coding agent（Claude Code、Codex、Droid、DeepSeek Harness 等）和人的共同入口。它只做目录：知识在 `docs/`，判定在 `scripts/` 和 CI。保持 100 行以内（`scripts/doctor` 会检查）。
-{%- endif %}
-
 ## 开工前
 
-1. 第一次进入这个 checkout：运行 `scripts/setup`。
-2. 读 `{{ kb }}/architecture.md`（模块、依赖方向、谁拥有哪份状态）和 `{{ kb }}/code-standards.md`（从过去的错误里总结出的硬规则）。
-{%- if use_trellis %}
-3. 一个任务一个 worktree、一个分支、一个 {{ pr }}。不在别的会话创建的 checkout 里提交。
-4. 非小改动按 `.trellis/workflow.md` 建 Trellis 任务：先写 `prd.md`（用户可见结果、不能变的旧行为、失败场景、怎么验），复杂任务再写 `design.md` / `implement.md`。涉及共享契约时先读 `{{ kb }}/index.md`，在 `design.md` 记录方案和取舍。
-{%- if team_mode %}
-5. 任务必须先在 issue 上认领（assign 给自己或写评论），再建 Trellis 任务。
-{%- endif %}
-{%- else %}
-3. 一个任务一个 worktree、一个分支、一个 {{ pr }}。不在别的会话创建的 checkout 里提交。开工用 `task-start` skill。
-{%- if team_mode %}
-4. 任务必须先在 issue 上认领（assign 给自己或写评论），再开工。动共享契约前先看 `docs/decisions/` 有没有相关决定。
-{%- endif %}
-{%- endif %}
+先读 `.agent-kit/project-rules.md`，只跟进相关链接。同一任务已读且未变的内容不用重读。规则冲突先确认。
 
-建任务分支前确认合并目标。按用户指定、已有 {{ pr }} 实际目标、该任务记录和项目约定核对，冲突或不明时先问。新任务用 `scripts/kit target --new` 查询默认值，在任务分支运行 `scripts/kit target <分支名>`。不要用功能分支的 upstream 猜目标。
-
-## 命令
-
-| 命令 | 什么时候跑 | 做什么 |
-|---|---|---|
-| `scripts/setup` | 新 checkout / 新 worktree | 装依赖、启用 git hooks{% if use_trellis %}、登记 Trellis 开发者身份、同步配置{% endif %} |
-| `scripts/check` | 每次改完 | 快检查：格式、lint、类型、测试。几十秒内 |
-| `scripts/verify` | 宣布完成前、开 {{ pr }} 前、CI | 全量：harness 自检 + 构建 + 全部测试 + smoke |
-| `scripts/smoke` | verify 会调 | 从真实入口（CLI / HTTP / 页面）走一遍核心用户路径 |
-| `scripts/risk` | 开 {{ pr }} 前、CI | 判断改动风险等级，检查是否删除或放宽了旧断言 |
-| `scripts/doctor` | verify 会调 | 检查这套 agent 协作配置本身是否完整 |
-| `scripts/kit` | 改命令、主干分支等参数，升级 agent-kit | `status`、`target`、`set 键=值`、`show`、`upgrade --dry-run`；不要手改 `.agent-kit/copier-answers.yml` |
-
-只报告你**真正跑过**的命令和结果，带上 commit SHA。没跑就说没跑。
-
-## 规范维护
-
-- **项目规范默认只读。** 仅在长期约束发生变化、有证据表明原规则过时或矛盾、或 `retro` 将重复问题提炼成规则时修改。代码与规范冲突先排查实现，不能为当前实现放宽规范。
-- 先问「下次做别的任务，开发者必须遵守什么？」职责、依赖方向、状态归属或对外契约变化时，在同一 {{ pr }} 内只修订受影响的条目，更新 `{{ kb }}/architecture.md`。新增文件本身无需登记。优先改原条目并链接权威来源，避免按功能追加章节。
-- {% if use_trellis %}需求、局部设计留在任务的 `prd.md` / `design.md`{% else %}需求、局部实现留在任务或 {{ pr }} 描述，影响共享部分的设计取舍用 `decision` 记录{% endif %}。用法、开关和部署写进对应 README。单次教训先记 `LESSONS.md`。接入后只通过 `retro` 或专门的规范 {{ pr }} 修改 `{{ kb }}/code-standards.md`。
+- 只读问答直接处理。在当前任务中修正错字或注释，只需检查差异和相关引用，不另建任务或写计划。涉及约束、配置或行为的改动走开发流程。
+- 新开发任务{% if team_mode %}先认领 issue，{% endif %}{% if use_trellis %}按 `.trellis/workflow.md` 推进。建分支前确认目标，未指定时用 `scripts/kit target --new`，在任务分支用 `scripts/kit target <目标>` 记录。目标不明先问。给子 agent 补充规范时只选本任务需要的内容，见 `{{ kb }}/index.md`。{% else %}用 `task-start` 确认目标分支和验收条件。{% endif %}不要在其他会话的 checkout 里提交。新 worktree 运行 `scripts/setup`。
+- 改代码查 `{{ kb }}/code-standards.md` 相关条目。涉及模块职责、依赖、状态归属、共享接口或不清楚边界时查 `{{ kb }}/architecture.md`。{% if not use_trellis %}共享设计取舍用 `decision`。{% endif %}
 
 ## 完成的定义
 
-{% if use_trellis -%}
-- `trellis-check` 通过，并且它跑的是 `scripts/check`（它结束时 hook 会再跑一次 `scripts/check`，不过会被打回）。
-- 提交前 `scripts/verify` 在 HEAD 上通过；`prd.md` 里的用户可见结果按 `verify` skill 亲自走过一遍并给出证据。
-- Trellis 3.3 必须用 `trellis-update-spec` 按 `{{ kb }}/index.md` 判断是否需要更新。无需更新是常态，说明理由即可完成，不改文件、不加占位。
-- 要合进主干：用 `ship` skill 开 {{ pr }}，描述按 `{{ pr_template }}` 填写，包含 verify 证据和 `scripts/risk` 的结果。
-{%- else -%}
-- `scripts/verify` 在当前 HEAD 上通过。
-- 任务里写的用户可见结果，你亲自走过一遍（`verify` skill），并给出证据（命令输出、截图、请求响应）。
-- 按「规范维护」核对代码和规范。没有长期约束变化或纠错、复盘依据时，保持规范不变。
-- {{ pr }} 描述按 `{{ pr_template }}` 填写，包括 `scripts/risk` 的结果。
-{%- endif %}
+- 改代码后跑 `scripts/check`。{% if use_trellis %}确保 `trellis-check` 也执行该检查。{% endif %}交付代码、规则或配置，或开 {{ pr }} 前按 `verify` 在当前 HEAD 跑 `scripts/verify`，验证受影响的用户路径。报告实测结果和未验证项。
+- 提 {{ pr }} 时用 `ship` 核对目标、跑 `scripts/risk`，按 `{{ pr_template }}` 填写。
+- 不为了变绿而删除、跳过或放宽测试。新检查用反例验证。基线失败先核实并报告，连续 3 次修复无效时停止并说明阻塞。
+- 保留用户配置。未经授权不修改外部账户、凭据或全局设置。
 
-## 硬规则（详细见 {{ kb }}/code-standards.md）
+## 规范维护
 
-- 不为了变绿而删除、跳过或放宽已有测试。确实要改旧行为，在 {{ pr }} 里单独写明理由，这类 {{ pr }} 是高风险。
-- 主干上的红灯就是 bug，不能用"主干上本来就红"当理由，先 fetch 最新主干确认。
-- 能机械检查的规则写成检查（测试、lint、`scripts/doctor`），不要只写在文档里。新加的检查要先用一个故意的错误证明它会失败。
-- 不改用户自己设置的配置，不在用户不知情时改动外部账户、凭据或全局配置。
-- 卡住时（同一个失败修了 3 轮还在），停下来写清楚现状和已尝试的方法，交给人。
+**项目规范默认只读。** 仅在长期约束变化、有依据纠错或复盘升级时修订相关条目。先排查实现，不能为迁就代码放宽规范。架构约束变更随实现一起提交，功能细节留在任务和 README。编码规范只通过 `retro` 或专项 {{ pr }} 修改。
 {%- if use_trellis %}
-- 无人值守运行（`scripts/ralph`、定时 loop）时，提示里会写明「无人值守」：视为已同意创建 Trellis 任务、计划已批准、提交方案已确认，不要停下来等人回答；遇到需要人决定的事，写进任务的 `prd.md` 并停止。
-{%- endif %}
 
-## 知识在哪
-
-- `{{ kb }}/architecture.md` — 模块、依赖方向、数据归属、对外契约
-- `{{ kb }}/code-standards.md` — 硬规则，大多从 `LESSONS.md` 升级而来
-{%- if use_trellis %}
-- `{{ kb }}/verification.md` — 怎样验证（trellis-check 和 verify 共用）
-- `.trellis/spec/` 其他目录 — 按层的编码规范和可验证的技术契约
-- `.trellis/tasks/` — 任务的 PRD、设计、进度；`.trellis/workspace/` — 每个开发者的工作日志
-{%- else %}
-- `docs/decisions/` — 设计决定和理由（为什么这样做、放弃了什么）
-{%- endif %}
-- `LESSONS.md` — 跨任务的复盘记录（`retro` skill 每天写），同一教训出现 3 天就升级
-- `docs/agent-kit.md` — 这套协作流程本身的说明（初始化、日常、loop、升级）
-- `.agents/skills/` — {% if use_trellis %}agent-kit 的 skills：`verify`、`ship`、`retro`、`gc`（Trellis 的 skills 以 `trellis-` 开头）{% else %}工作流 skills：`task-start`、`verify`、`ship`、`retro`、`gc`、`decision`{% endif %}
-{%- if use_trellis %}
+Trellis 3.3 用 `trellis-update-spec` 判断，无需更新是常态，说明理由即可。无人值守时按已授权的任务推进，需要人决定的事项写进 `prd.md` 并停止。
 <!-- AGENT-KIT:END -->
 {%- else %}
 

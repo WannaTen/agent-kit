@@ -37,8 +37,9 @@ if [ $rc -eq 0 ]; then
   echo "$fingerprint" > "$state"
   exit 0
 fi
+{% include 'template/_partials/feedback.sh.jinja' %}
 {
   echo "scripts/check 没有通过，先修好再结束（如果确实无法修复，说明原因和已尝试的方法）："
-  tail -40 <<<"$out"
+  feedback "$(tail -40 <<<"$out")" scripts/check
 } >&2
 exit 2

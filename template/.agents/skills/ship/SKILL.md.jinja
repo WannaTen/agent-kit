@@ -1,6 +1,6 @@
 ---
 name: ship
-description: 把完成的改动提交成 {{ pr }} 时使用：核对合并目标、全量验证、风险判断、写 {{ pr }} 描述。用户说"提 PR""提 MR""发出去""合进去"时加载。
+description: 创建或更新 {{ pr }} 时核对目标、验证、风险和评审。
 ---
 
 # 提交 {{ pr }}
@@ -10,14 +10,14 @@ Trellis 的流程到本地提交和 `finish-work` 为止，ship 接着把它送�
 1. **确认目标和合并规则**。先 `git fetch --prune origin`，查看现有 {{ pr }} 的实际目标（{% if vcs == "gitlab" %}`glab mr view -F json` 的 target_branch{% else %}`gh pr view --json baseRefName`{% endif %}）。按用户指定、已有 {{ pr }}、当前任务记录、项目约定的顺序核对。已有 {{ pr }} 和新指令或记录不一致时先请人确认，不能默默改目标。没有把握就问人，无人值守则停下报告。不能拿同名 upstream、日期最大值或分叉点猜。
    - 在任务分支用 `scripts/kit target <确认的分支名>` 记录目标；`target=$(scripts/kit target)` 失败或目标等于当前分支时停止。后续命令都使用这个值。
    - 遵守项目约定的 merge、rebase 或合并队列流程。未经授权不改写共享历史、不强推。以实际目标的最新状态验证合并结果。
-2. **全量验证**：按 `verify` skill 验证。同步之后重新跑 `scripts/verify`，旧的通过结果作废。
+2. **全量验证**：按 `verify` 验证。同步目标后重新跑 `scripts/verify`，旧的通过结果作废。
 3. **风险判断**：跑 `scripts/risk --base "origin/$target"`。
    - 高风险（改了判定规则、共享契约、持久数据，或测试被削弱）：在 {{ pr }} 描述里单独说明为什么必须这样改、怎么验证的。
    - 测试被削弱：确认是有意改变旧行为。不是的话，恢复测试、修实现。
    - 改动太大：考虑拆成几个能独立验收、独立回退的 {{ pr }}。
-4. **自查 diff**：`git diff "origin/$target...HEAD"`。清理调试代码、无关改动和硬编码。按 `AGENTS.md` 的「规范维护」双向核对。
+4. **自查 diff**：`git diff "origin/$target...HEAD"`。核对 `.agent-kit/project-rules.md` 中适用的交付约束，清理调试代码、无关改动和硬编码。按 `AGENTS.md` 的「规范维护」双向核对。
    - 从实现查规范。长期约束变化时核对 `{{ kb }}/architecture.md` 和相关契约，检查有无遗漏。
-   - 从规范查依据。逐条确认未来任务需遵守什么。移走局部实现和重复说明，排查是否为迁就当前代码放宽规则。若需修正，重新验证。
+   - 只对本次改动的规范逐条核对依据。移走局部实现和重复说明，排查是否为迁就当前代码放宽规则。若需修正，重新验证。
    - **仅当规范有改动**，在 {{ pr }} 描述单列「规范变更」，说明类型（约束变化、纠错或复盘）、变更前后、依据和影响范围。没有改动就省略整节。{% if team_mode %}项目级规范变更需对应代码所有者批准，平台未强制审批时也要在合并前确认已获批准。{% endif %}
 {%- if vcs == "gitlab" %}
 5. **开 MR**：描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出，{% if team_mode %}关联认领的 issue（`Closes #号`），{% endif %}写进一个文件（例如 `/tmp/mr.md`）。然后：

@@ -4,7 +4,7 @@
 
 默认只装 agent-kit 自己（30 个文件左右，不需要 node）。可选**组合 [Trellis](https://github.com/mindfold-ai/Trellis)（固定 0.6.17）**：Trellis 管一个任务怎么做（PRD、设计、实现和检查子 agent、工作日志、跨会话接续），agent-kit 管怎样算合格、怎样不崩（检查命令、hooks、CI 门禁、风险判断、跨任务复盘和清理）。新项目生成时加 `-d use_trellis=true` 打开；已有项目如果已经装了 Trellis，`adopt` 自动用组合模式，不重新安装。
 
-核心思路：**机器能判断的全交给机器判断，每次出错都变成一条新的自动检查。** 人的时间用在方向、取舍和高风险改动上，不逐行审 agent 的代码。来源和论证见 `/workspace/research/agent-collab-workflow-answer-2026-12-06.md`。
+日常从 `AGENTS.md` 和项目禁区开始，按任务读取相关规范。问答和原任务里的错字修订不额外建任务。交付时再加载验证和合并流程。来源和论证见 `/workspace/research/agent-collab-workflow-answer-2026-12-06.md`。
 
 ## 用法
 
@@ -64,7 +64,7 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 | 推断不了、要人拍板的 | 根 `.gitlab-ci.yml` 没法安全地自动加 include（`stages` 里没有 `test`、`include` 是单个字符串）、项目已有别处的 CODEOWNERS 或 MR 模板、远端默认分支和开发分支不一致、负责人没填、固定的工具版本和 agent-kit 默认参数冲突 | ADOPT.md「待人决定」 |
 | 人补充（`--notes` 或交给 agent 前手写） | agent 从代码里看不出来、做错代价很大的事：按校验和发布的目录、有外部用户的接口、会碰真实设备的命令 | ADOPT.md「人补充的注意事项」，优先级最高 |
 
-ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的内容落到长期位置：禁区和事实进 `AGENTS.md` 末尾的「本项目特有的注意事项」，能机械检查的写成检查，高风险目录进 `.agent-kit/risk-paths.local`，命令改动用 `scripts/kit set 键=值` 写进答案文件（手改答案文件不会生效，只改脚本则以后会冲突，见生成项目的 `docs/agent-kit.md`「改命令和其他参数」）。
+ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的内容落到长期位置：项目约束进 `.agent-kit/project-rules.md`，启动方式等事实留在 README 或 `AGENTS.md` 末尾，能机械检查的写成检查，高风险目录进 `.agent-kit/risk-paths.local`，命令改动用 `scripts/kit set 键=值` 写进答案文件（手改答案文件不会生效，只改脚本则以后会冲突，见生成项目的 `docs/agent-kit.md`「改命令和其他参数」）。
 
 ### GitLab
 
@@ -81,6 +81,7 @@ ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的�
 打开项目里的 `docs/agent-kit-setup.md`。接入 agent 需要把实际改动、沿用的命令、smoke 反例、未生效的能力和人工事项写进去。保留接入时的记录，后续状态通过命令查询。
 
 ```sh
+scripts/kit rules                     # 仓库专属规则、风险路径和专项规范位置
 scripts/kit status                    # 本地配置、自检、目标和待确认项
 scripts/kit status --customizations   # 需要 Copier 和原模板，列出相对原模板有变化的文件
 ```
@@ -138,6 +139,21 @@ scripts/doctor --strict && scripts/verify
 
 `--source` 会让后续更新使用新路径，适用于旧路径已失效的项目。旧版的 `default_branch` 会保留。升级涉及架构风险提级时，使用新版模板的入口可保留旧 `risk-paths` 末尾原样追加的规则。改过原规则导致冲突时请先核对差异。提交升级后按上节调整默认分支和直推范围，将项目规则逐步移到 `risk-paths.local`，先核对首条匹配顺序。旧项目请根据接入提交补录报告。
 
+### 添加仓库专属规则
+
+直接编辑项目里的 `.agent-kit/project-rules.md`，随代码提交。项目自己维护这份文件，接入、改参数和升级时保留已有内容。例子如下。
+
+```markdown
+## 开发与测试
+
+- 集成测试只使用临时数据库。启动前核对数据库名以 test_ 开头。
+- vendor/ 下的文件按校验和发布，禁止批量格式化。更新流程见 [操作手册](../OPERATIONS.md)。
+```
+
+`scripts/kit rules` 展示文件内容、项目自定义风险路径和相关规范位置。已有架构或编码规范只需链接，不必搬迁。旧项目升级后请核对原有约束，脚本不会自动重写已有说明。接入时通过 `adopt --notes` 提供的注意事项由接入 agent 核实后整理。
+
+项目规则保持简短，开工时只跟进相关链接。Trellis 按实现和检查各自的需要补充上下文。文字约束由人和 agent 遵守，可自动验证的部分再写成检查或测试。项目规则变更默认高风险，多人模式下 `doctor` 核对 `/.agent-kit/` 或规则文件本身的负责人。
+
 ### 规范维护与审批
 
 日常任务默认只读项目规范。收尾时判断长期约束是否变化、是否有证据纠正错误，或是否由复盘提炼规则。新增文件、修复一次 bug、增加功能开关本身都不要求改架构文档。Trellis 3.3 可以得出无需更新的结论。具体边界见生成的 `AGENTS.md`，实现细节归任务设计，用法归 README。
@@ -153,11 +169,11 @@ scripts/doctor --strict && scripts/verify
 | 入口 | `AGENTS.md`，`CLAUDE.md`（`@AGENTS.md`） | 所有 agent 共用的目录，≤100 行 |
 | 知识 | `docs/architecture.md`、`docs/code-standards.md`、`docs/decisions/`、`LESSONS.md` | 写进仓库的才算数 |
 | 判定 | `scripts/check`、`verify`、`smoke`、`risk`、`doctor` | 本地和 CI 同一个入口 |
-| 参数和升级 | `scripts/kit`（`status`、`target`、`show`、`set`、`upgrade`） | 改命令、主干分支等参数，升级 agent-kit，不用记 `copier update` 的参数 |
+| 参数和升级 | `scripts/kit`（`rules`、`status`、`target`、`show`、`set`、`upgrade`） | 改命令、主干分支等参数，升级 agent-kit，不用记 `copier update` 的参数 |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 启用后在推送前检查工作区（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
 | 最终判定 | `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`（根 `.gitlab-ci.yml` include 它） | `verify` + `risk`（用基线分支的规则评判 PR / MR） |
 | 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start、verify、ship、decision、retro、gc |
-| 自我修正 | `retro`（每天）、`gc`（每周）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
+| 自我修正 | `retro`、`gc`（按需或定时）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
 | 多人模式 | `.github/CODEOWNERS`（GitLab 是 `.gitlab/CODEOWNERS`）、任务认领、规则所有者 | 只多这三样 |
 
 ### Trellis 模式下怎么合在一起

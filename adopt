@@ -42,7 +42,7 @@ except ImportError:  # Python < 3.11：pyproject 退回到纯文本匹配
 KIT = Path(__file__).resolve().parent
 BRANCH = "agent-kit-adopt"
 # 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
-PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/risk-paths.local", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
+PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent-kit/risk-paths.local", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
                  ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
                  ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
                  ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}
@@ -774,14 +774,14 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
 4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
 5. **写架构文档。** 核对 `{kb}/architecture.md`，只补缺失的模块职责、依赖方向、数据归属、对外契约和核心用户路径。保留现有有效内容，避免逐文件登记、复述功能实现或配置用法。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
-6. **迁移原有规则。** 把原 `CLAUDE.md`、原 AGENTS.md 中跨任务有效的规则移到 `{kb}/code-standards.md` 的「本项目」一节{"或 `.trellis/spec/` 对应的层" if trellis else ""}，事实性说明（怎么启动、哪些目录是生成的）留在 `AGENTS.md` 末尾的「本项目特有的注意事项」。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
+6. **迁移原有规则。** 先读已有的 `.agent-kit/project-rules.md`（若存在）。核对原 `CLAUDE.md`、原 AGENTS.md 和人补充的注意事项，把确认长期有效的项目约束合并到 `.agent-kit/project-rules.md`，保留原有规则，冲突时先问人。已有专项规范只加链接，编码规范放在 `{kb}/code-standards.md`{"或 `.trellis/spec/` 对应的层" if trellis else ""}。旧模板未提供项目规则文件时，沿用 `AGENTS.md` 末尾的项目说明。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
 7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
 8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths.local`（旧模板没有此文件时用 `.agent-kit/risk-paths`）：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
 {"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else "9. （不用 Trellis，跳过。）"}
 10. **把长期事实落到长期位置。** 「探测结果」「可能不能随便改的东西」「人补充的注意事项」里核实过、以后还有效的内容，不能只留在这份文件里：
-    - 不能改的目录和原因、怎么启动、哪些命令不能在测试里跑 → `AGENTS.md` 末尾的「本项目特有的注意事项」
+    - 禁改目录及原因、测试限制、合并与部署约定 → 步骤 6 的项目专属规则。启动方式等事实留在 README 或 `AGENTS.md` 末尾
     - 能机械检查的（比如某目录不能被格式化）→ 写成检查（ruff/pre-commit 的排除、`scripts/doctor` 或测试），并在 `{kb}/code-standards.md` 写明
-    - 高风险目录 → 步骤 8 的项目规则文件
+    - 高风险目录 → 步骤 8 的风险路径文件
     - 命令、主干分支 → 用 `scripts/kit set` 写进 `.agent-kit/copier-answers.yml`（见步骤 2）
 
 ## 完成标准

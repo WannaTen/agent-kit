@@ -20,6 +20,7 @@ _skip_if_exists:
   - "CLAUDE.md"
   - "LESSONS.md"
   - "scripts/smoke"
+  - ".agent-kit/project-rules.md"
   - ".agent-kit/risk-paths.local"
   - ".agent-kit/.gitignore"
   - "docs/agent-kit-setup.md"

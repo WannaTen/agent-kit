@@ -91,6 +91,7 @@ fail_sig() {
     | git hash-object --stdin
 }
 
+{% include 'template/_partials/feedback.sh.jinja' %}
 deadline=$(( $(date +%s) + minutes*60 ))
 last_fail=""; same_fail=0; no_commit=0; verify_out=""
 for i in $(seq 1 "$rounds"); do
@@ -140,7 +141,9 @@ PROMPT
     if [ -n "$sig" ] && [ "$sig" = "$last_fail" ]; then same_fail=$((same_fail+1)); else same_fail=0; fi
     last_fail=$sig
     [ $same_fail -ge 1 ] && { echo "连续 2 轮同样的失败，停止。需要换复现方式、补上下文或改验收，而不是继续重跑"; exit 4; }
+    verify_out=$(feedback "$verify_out" scripts/verify)
   else
+    verify_out="scripts/verify 通过 @ $(git rev-parse --short HEAD)"
     last_fail=""; same_fail=0
   fi
 done

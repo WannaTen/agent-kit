@@ -1,0 +1,9 @@
+# 长 JSON 或堆栈可能挤满一行。只限制回传内容，不改变检查结果。
+feedback() {
+  local excerpt=$1
+  if [ "${#excerpt}" -gt 4000 ]; then
+    printf '%s\n…（中间省略，运行 %s 查看详情）…\n%s\n' "${excerpt:0:1000}" "$2" "${excerpt: -2900}"
+  else
+    printf '%s\n' "$excerpt"
+  fi
+}

@@ -36,6 +36,7 @@ agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.m
 copier copy --trust --defaults -d project_name=<名字> -d stack=<python|node|other> [其他 -d 键=值] "$KIT" <项目目录>
 cd <项目目录>
 git init -b main                  # 按项目默认分支替换 main，已有 git 仓库跳过
+# 先读 .agent-kit/project-rules.md（若存在），核对依赖安装与测试限制
 # Python：uv init --package --name <名字> . && uv add --dev pytest
 # Node：  npm init -y
 scripts/setup
@@ -56,7 +57,7 @@ scripts/setup
 1. 工作区要干净。有未提交的改动时，不要自己 stash、提交或丢掉，问人怎么处理。
 2. 运行 `$KIT/adopt <项目目录> [-d 键=值 ...]`。它会从当前分支新建 `agent-kit-adopt` 分支，生成骨架并提交，写好接入任务 `.agent-kit/ADOPT.md`。失败时项目不会有任何改动，按报错修好原因后重跑。
 3. **交给人看一眼，再开始接入任务。** 把 ADOPT.md 的「探测结果」和「待人决定」摘给人，问：有没有 agent 从代码里看不出来的禁区（按校验和发布的目录、有外部用户的接口、会碰真实设备或生产数据的命令）。人的回答写进「人补充的注意事项」并提交。无人值守运行时跳过这一步，在报告里写明没有经人确认。
-4. 按 `.agent-kit/ADOPT.md` 的步骤完成接入，以它的「完成标准」为准。
+4. 按 `.agent-kit/ADOPT.md` 的步骤完成接入，以它的「完成标准」为准。先读项目规则，遇到冲突时向人确认。
 
 ## 5. 不要做的事
 
@@ -66,6 +67,8 @@ scripts/setup
 - 不要改 `$KIT` 里的任何文件。
 
 ## 6. 完成后报告
+
+如果模板提供 `.agent-kit/project-rules.md`，把确认过的项目约束合并进去，保留已有规则。专项规范只链接原文。用 `scripts/kit rules` 核对并在报告中指出规则文件。
 
 在项目里运行 `scripts/kit status`（旧版本没有该命令时直接检查生成文件），填写并提交 `docs/agent-kit-setup.md`。保留原有记录，填完移除「（待填写）」。列出接入前提交、按用途分组的增删改、原配置去向、业务代码与测试是否变化、团队日常能获得的具体帮助。用 `git diff --stat <接入前提交>` 和 `git status --short` 核对。分开写明配置存在、已实际验证、仍需人工处理的项目。不要复制密钥、含凭据的 URL 或完整私有日志。
 

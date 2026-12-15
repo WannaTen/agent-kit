@@ -49,7 +49,45 @@ expect_fail "  scripts/verify 被 smoke 拦下" scripts/verify
 expect_out "  失败信息指向缺失的数据" "list 缺少第一项"
 git checkout -q -- .
 
+# 只测固定样例中的模板开销，不给用户的项目内容加长度门槛。
+check_entry_size() {
+  python3 - "$1" <<'PY3'
+from pathlib import Path
+import sys
+entry = Path(sys.argv[1]).read_text()
+rules = Path('.agent-kit/project-rules.md').read_text()
+assert len(entry) + len(rules) <= 1500, (len(entry), len(rules))
+assert '只读问答' in entry and 'scripts/verify' in entry and 'scripts/risk' in entry
+assert 'scripts/kit upgrade' not in entry and 'docs/agent-kit-setup.md' not in entry
+PY3
+}
+expect_ok "  轻量模式入口保持精简并保留验证和风险提示" check_entry_size AGENTS.md
 echo "== 4. scripts/risk"
+rules=.agent-kit/project-rules.md
+grep -Fq "$rules" AGENTS.md && grep -Fq "$rules" .agents/skills/task-start/SKILL.md && grep -Fq "$rules" .agents/skills/ship/SKILL.md \
+  && ok "  轻量模式开工和交付都引用项目规则" || bad "  缺少项目规则入口"
+echo '集成测试只用临时数据库' >> "$rules"
+scripts/risk --base main >"$work/out" 2>&1
+expect_out "  单独修改项目规则触发高风险" '高风险路径：.agent-kit/project-rules.md'
+echo 'high data/*' >> .agent-kit/risk-paths.local
+( cd docs && ../scripts/kit rules ) >"$work/out" 2>&1 && grep -Fq '集成测试只用临时数据库' "$work/out" \
+  && grep -Fq 'high data/*' "$work/out" && grep -Fq 'docs/code-standards.md' "$work/out" \
+  && ok "  子目录里也能查看规则、风险路径和来源" || { bad "  kit rules 输出不完整"; cat "$work/out"; }
+git restore "$rules" .agent-kit/risk-paths.local
+mv "$rules" "$work/rules.md"
+expect_fail "  缺少项目规则时自检失败" scripts/doctor
+expect_fail "  缺少项目规则时 rules 返回失败" scripts/kit rules
+mv "$work/rules.md" "$rules"
+echo '<<<<<<< before updating' >> "$rules"
+expect_fail "  项目规则残留冲突标记时自检失败" scripts/doctor
+git restore "$rules"
+sed -i '\#^/.agent-kit/ #d' .github/CODEOWNERS
+expect_fail "  项目规则缺少所有者时失败" scripts/doctor
+expect_out "  指出项目规则的具体路径" '没有覆盖 /.agent-kit/project-rules.md'
+echo '/.agent-kit/project-rules.md @bob' >> .github/CODEOWNERS
+expect_ok "  支持单独给项目规则指定负责人" scripts/doctor --strict
+git restore .github/CODEOWNERS
+grep -Fq 'sub(/[^\/]+$/, "", dir)' scripts/doctor && ok "  awk 字符类转义斜杠" || bad "  awk 中未转义斜杠"
 grep -q '项目规范默认只读' AGENTS.md && grep -q '仅当规范有改动' .agents/skills/ship/SKILL.md && grep -q '规范冗余' .agents/skills/gc/SKILL.md \
   && ok "  轻量模式开工、交付、清理都有规范边界" || bad "  轻量模式缺少规范维护提示"
 echo '新增职责' >>docs/architecture.md
@@ -116,11 +154,20 @@ printf 'X = 1  \n' > src/todo/extra.py
 echo '{}' | PATH="$work/nomd5:$PATH" $H >"$work/out" 2>&1; rc=$?
 [ $rc -eq 2 ] && ok "  改坏还没 git add 的新文件：重新检查并拦下（没有 md5sum 也一样）" || bad "  未跟踪文件改坏后被缓存放行（exit $rc）"
 rm src/todo/extra.py
+cat > scripts/check <<'NOISY'
+#!/usr/bin/env bash
+printf 'START-%10000s-END\n' ' '
+exit 1
+NOISY
+echo '{}' | "$H" >"$work/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && grep -q START "$work/out" && grep -q END "$work/out" && [ "$(wc -c < "$work/out")" -lt 4500 ] \
+  && ok "  Stop 失败长行保留首尾，仍拦截" || bad "  Stop 反馈截断错误"
+git restore scripts/check
 git checkout -q main
 
 echo "== 6. doctor 能发现 harness 自身的损坏"
 cp AGENTS.md "$work/AGENTS.bak"
-for i in $(seq 1 60); do echo "填充 $i" >> AGENTS.md; done
+awk 'BEGIN {for (i=0; i<101; i++) print "填充"}' >> AGENTS.md
 expect_fail "  AGENTS.md 超过 100 行" scripts/doctor; cp "$work/AGENTS.bak" AGENTS.md
 echo '见 `docs/不存在.md`' >> AGENTS.md
 expect_fail "  AGENTS.md 引用了不存在的文件" scripts/doctor; cp "$work/AGENTS.bak" AGENTS.md
@@ -193,6 +240,18 @@ RALPH_AGENT_CMD="bash $work/stepper.sh" scripts/ralph tasks/steps.md --rounds 3 
 [ $rc -eq 3 ] && ! grep -q "同样的失败" "$work/out" && ok "  失败输出里没有英文关键词、但每轮不同 → 不误判为同样的失败" || { bad "  期望跑满 3 轮（exit 3），实际 $rc"; tail -5 "$work/out"; }
 git checkout -q -f main
 
+git checkout -q -b ralph-output
+mkdir -p tasks; echo "限制回传日志" > tasks/large.md
+cat > scripts/verify <<'NOISY'
+#!/usr/bin/env bash
+printf 'START-%10000s-END\n' ' '
+exit 1
+NOISY
+git add tasks scripts/verify; git commit -qm "模拟超长单行"
+RALPH_AGENT_CMD="cat >'$work/last-prompt'" scripts/ralph tasks/large.md --rounds 2 >"$work/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q START "$work/last-prompt" && grep -q END "$work/last-prompt" && [ "$(wc -c < "$work/last-prompt")" -lt 6500 ] \
+  && ok "  Ralph 下一轮只收到失败长行首尾" || bad "  Ralph 回传内容异常"
+git checkout -q main
 echo "== 8. pre-push hook 拦住坏代码"
 git init -q --bare "$work/remote.git"; git remote add origin "$work/remote.git"
 expect_ok "  好代码可以 push" git push -q origin main
@@ -246,8 +305,10 @@ K2=$work/kit2; git clone -q "$kit" "$K2"; ( cd "$K2" && git checkout -q -B main 
 U=$work/upd
 copier copy --trust --vcs-ref HEAD --defaults -q -d project_name=upd -d stack=python -d use_trellis=false -d team_mode=false "$K2" "$U" >/dev/null 2>&1
 python_app "$U" >/dev/null 2>&1
+printf '# 自有约束\n禁止修改外部数据。\n' > "$U/.agent-kit/project-rules.md"
+cp "$U/.agent-kit/project-rules.md" "$work/owned-rules"
 ( cd "$U" && echo "- 本项目规则：金额一律用整数分" >> docs/code-standards.md && git commit -qam "项目自己的规则" )
-( cd "$K2" && sed -i 's/^## 本项目$/9. **模板新增的通用规则（升级测试用）。**\n\n## 本项目/' template/_partials/code-standards.md.jinja && git commit -qam "模板加规则" )
+( cd "$K2" && sed -i 's/^## 本项目$/9. **模板新增的通用规则（升级测试用）。**\n\n## 本项目/' template/_partials/code-standards.md.jinja && echo '模板新增的示例内容' >> template/.agent-kit/project-rules.md && git commit -qam "模板加规则" )
 ( cd "$U" && scripts/kit upgrade --ref HEAD ) >"$work/out" 2>&1
 grep -q "模板新增的通用规则" "$U/docs/code-standards.md" && ok "  模板的新规则同步进来了" || { bad "  模板改动没同步"; tail "$work/out"; }
 grep -q "金额一律用整数分" "$U/docs/code-standards.md" && ok "  项目自己加的规则保留了" || bad "  项目自己的规则丢了"
@@ -273,6 +334,7 @@ expect_ok "  scripts/kit upgrade 升到第二版" scripts/kit upgrade
 grep -q "第二版" docs/code-standards.md && grep -q "（手改）" docs/code-standards.md && grep -qx 'uv run pytest -q --co' scripts/verify \
   && ok "  升级保留了 kit set 改的命令和项目自己的改动" || { bad "  升级后内容不对"; tail "$work/out"; }
 expect_ok "  升级后 doctor 通过" scripts/doctor
+expect_ok "  改参和两次升级后项目专属规则逐字节保留" cmp "$work/owned-rules" .agent-kit/project-rules.md
 enter_test_dir "$kit"
 
 echo "== 11. Trellis 组合模式"
@@ -313,6 +375,7 @@ sed -i '\#^/.trellis/spec/project/#d' .github/CODEOWNERS
 echo '/.trellis/spec/project/ @alice' >> .github/CODEOWNERS
 expect_ok "  接受项目规范目录统一负责人" scripts/doctor --strict
 git restore .github/CODEOWNERS
+expect_ok "  Trellis 只核对 agent-kit 自己注入的入口开销" check_entry_size .agent-kit/AGENTS.kit.md
 expect_ok "  Trellis 自己的任务脚本可用" python3 .trellis/scripts/task.py list
 
 # 模拟 trellis update 覆盖了 settings.json，丢掉 agent-kit 的 hook
@@ -364,7 +427,8 @@ E=$work/existing; mkdir -p "$E" && enter_test_dir "$E" && git init -q -b main
 cp "$fx/app.py" app.py
 printf '# 已有项目\n\n- 只用标准库\n' > AGENTS.md
 printf '# 规则\n\n- 提交前跑测试\n' > CLAUDE.md
-mkdir -p .claude scripts .github/workflows
+mkdir -p .claude scripts .github/workflows .agent-kit
+echo '本仓库只用标准库' > .agent-kit/project-rules.md
 printf '{"permissions":{"allow":["Bash(make test)"]},"hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"echo edited"}]}]}}' > .claude/settings.json
 printf 'name: tests\non: [push]\njobs: {}\n' > .github/workflows/ci.yml
 printf 'echo 项目自己的检查\n' > scripts/check; chmod +x scripts/check
@@ -389,6 +453,17 @@ PY2
 grep -q "项目自己的检查" .agent-kit/legacy/scripts/check && grep -q "harness 自检" scripts/check && ok "  同名的 scripts/check 移到 legacy，等接入任务处理" || bad "  scripts/check 处理不对"
 grep -q "legacy/scripts/check" .agent-kit/ADOPT.md && ok "  ADOPT.md 列出了待处理的 legacy 文件" || bad "  ADOPT.md 没列 legacy"
 ls .trellis/tasks | grep -q adopt-agent-kit && ok "  建了 Trellis 接入任务" || bad "  没建 Trellis 任务"
+git diff --quiet main -- .agent-kit/project-rules.md && grep -Fq '.agent-kit/project-rules.md' .agent-kit/ADOPT.md \
+  && ok "  adopt 保留已有规则，接入任务提示合并约束" || bad "  adopt 处理规则失败"
+scripts/kit rules >"$work/out" 2>&1 && grep -q '本仓库只用标准库' "$work/out" && grep -q '.trellis/spec/project/index.md' "$work/out" \
+  && grep -Fq '.agent-kit/project-rules.md' .trellis/spec/project/index.md && grep -Fq '.agent-kit/project-rules.md' AGENTS.md \
+  && ok "  Trellis 规则入口和专项规范路径正确" || bad "  Trellis 缺规则入口"
+task_dir=$(ls -d .trellis/tasks/*-adopt-agent-kit | head -1)
+for phase in implement check; do
+  expect_ok "  Trellis $phase 可加入项目规则" python3 .trellis/scripts/task.py add-context "$task_dir" "$phase" .agent-kit/project-rules.md '项目约束'
+  grep -Fq '.agent-kit/project-rules.md' "$task_dir/$phase.jsonl" && ok "  $phase 清单包含规则" || bad "  $phase 清单缺少规则"
+done
+git restore "$task_dir"/{implement,check}.jsonl
 git diff --quiet main -- app.py && ok "  没碰业务代码" || bad "  改动了业务代码"
 [ ! -x scripts/util.py ] && ok "  没给项目自己的 scripts/util.py 加可执行位" || bad "  改了项目文件的权限"
 scripts/doctor >"$work/out" 2>&1; grep -q "util.py" "$work/out" && bad "  doctor 要求项目自己的 scripts 文件可执行" || ok "  doctor 不管项目自己的 scripts 文件"
@@ -571,6 +646,9 @@ enter_test_dir "$L"
   && ok "  生成 .gitlab/ 下的 CI 作业、CODEOWNERS、MR 和 issue 模板，根 .gitlab-ci.yml，没有 .github/" || bad "  GitLab 文件不全"
 uv run -q --no-project --with pyyaml python - <<'PY' >"$work/out" 2>&1 && ok "  CI 文件是合法 YAML：根文件 include 作业文件，作业带 runner tags" || { bad "  CI YAML 不对"; cat "$work/out"; }
 import yaml
+for filename in (".gitlab-ci.yml", ".gitlab/agent-kit.gitlab-ci.yml"):
+    for n, line in enumerate(open(filename, encoding="utf-8").read().splitlines(), 1):
+        assert len(line) <= 120, (filename, n, len(line), line)
 root = yaml.safe_load(open(".gitlab-ci.yml")); jobs = yaml.safe_load(open(".gitlab/agent-kit.gitlab-ci.yml"))
 assert {"local": ".gitlab/agent-kit.gitlab-ci.yml"} in root["include"] and "test" in root["stages"]
 assert jobs[".agent-kit"]["tags"] == ["agent_ci", "docker"] and jobs[".agent-kit"]["stage"] == "test"

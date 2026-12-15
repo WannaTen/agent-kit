@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- 精简开工指引和 skill 描述，按任务读取专项规范。Stop hook 和 Ralph 回传的长日志保留首尾，检查和 CI 照常执行。
+- 新增 `.agent-kit/project-rules.md` 和 `scripts/kit rules`。接入和升级保留项目已有规则。多人模式自检会核对规则文件的所有者。
+- 修正 CODEOWNERS 检查中 awk 的斜杠转义，拆分 GitLab CI 模板中超过 120 字符的注释。
 - 项目规范默认只读。收尾先判断长期约束是否变化，`ship` 双向核对，`gc` 提出精简建议。仅修改规范时在 PR/MR 里单列「规范变更」。
 - 轻量模式的架构文档和 Trellis 项目层规范提为高风险。多人项目升级后请按 [规范维护与审批](README.md#规范维护与审批) 补齐现有 CODEOWNERS，平台审批仍需另行启用。
 

@@ -69,7 +69,7 @@ def agents_md() -> None:
     old = legacy / "AGENTS.md"
     if old.exists() and not check_only:
         body = old.read_text().strip()
-        new = new.rstrip("\n") + "\n\n## 原有的项目说明（待整理）\n\n<!-- 接入 agent-kit 前的 AGENTS.md。接入任务会把其中的规则移到 .trellis/spec/，事实性说明留在上面一节，然后删掉这一节。 -->\n\n" + body + "\n"
+        new = new.rstrip("\n") + "\n\n## 原有的项目说明（待整理）\n\n<!-- 接入 agent-kit 前的 AGENTS.md。接入任务会把项目约束移到 .agent-kit/project-rules.md，专项规范按层归档，事实性说明留在上面一节，然后删掉这一节。 -->\n\n" + body + "\n"
         old.unlink()
         print("  已合并：原 AGENTS.md → 「原有的项目说明（待整理）」")
     if "<!-- TRELLIS:START -->" not in new:
