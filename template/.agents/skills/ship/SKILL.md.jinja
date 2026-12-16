@@ -19,16 +19,20 @@ Trellis 的流程到本地提交和 `finish-work` 为止，ship 接着把它送�
    - 从实现查规范。长期约束变化时核对 `{{ kb }}/architecture.md` 和相关契约，检查有无遗漏。
    - 只对本次改动的规范逐条核对依据。移走局部实现和重复说明，排查是否为迁就当前代码放宽规则。若需修正，重新验证。
    - **仅当规范有改动**，在 {{ pr }} 描述单列「规范变更」，说明类型（约束变化、纠错或复盘）、变更前后、依据和影响范围。没有改动就省略整节。{% if team_mode %}项目级规范变更需对应代码所有者批准，平台未强制审批时也要在合并前确认已获批准。{% endif %}
+5. **推送前独立审核**。首次创建和后续更新均执行。用户本次指定的技能优先，其次按 `.agent-kit/project-rules.md` 的“审核技能”选择，未指定使用 `kit-review`。指定项缺失、同名无法区分或无法只读执行时，列出可用项让用户重新选择，禁止静默替换。
+   - 用代码 agent 新开独立只读会话，不继承开发聊天，优先不同模型。仅提供任务路径、原始需求、适用规则、仓库、目标分支及其 SHA、完整 HEAD、风险和验证证据。要求审核者加载选定技能，直接检查目标到 HEAD 的全部差异、调用方、测试及回归。禁止改代码、自审、推送或代发评论。
+   - 保留审核者原始发现（位置、触发条件、影响）。选定技能有固定输出格式时遵循其格式（如 `review-agent` 的 `No findings.`）。由发起者按实际会话记录补充标识、模型、技能、范围、处置和未覆盖项，不编造证据。未解决的 P0/P1 或明确阻塞项必须计入阻塞数。无法独立执行、审核中断、范围不完整或有阻塞时停止推送。开发者修复并验证后交独立会话复审，三轮未收敛交给人。
+   - 将报告写入 {{ pr }} 描述，保留问题与复审记录。已有模板缺栏目时从 `docs/agent-kit.md` 复制“独立代码审核”段。将 `description_file` 设为实际描述文件路径，用 `python3 scripts/review.py --check "$(git rev-parse HEAD)" --target "$target" < "$description_file"` 验证。推送前再核对 HEAD 与目标，变化后重新验证、复审、更新报告。只有审核通过且获得推送授权才继续。
 {%- if vcs == "gitlab" %}
-5. **开 MR**：描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出，{% if team_mode %}关联认领的 issue（`Closes #号`），{% endif %}写进一个文件（例如 `/tmp/mr.md`）。然后：
+6. **开 MR**：描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出，{% if team_mode %}关联认领的 issue（`Closes #号`），{% endif %}写进一个文件（例如 `/tmp/mr.md`）。然后：
    ```sh
    git push -u origin HEAD
    glab mr create --target-branch "$target" --title "<标题>" --description-file /tmp/mr.md --push=false --yes
    ```
-   MR 已经存在、只改描述：`glab mr update <号> --description-file /tmp/mr.md`。没有 `glab` 时，可以用 `git push -o merge_request.create -o "merge_request.target=$target" -o merge_request.title="<标题>" origin HEAD` 建 MR，但 push option 写不了多行描述，要到网页上按模板补全。
-6. **等 CI**：`glab mr view <号> -F json` 看 `head_pipeline.status`，或在 MR 页面看流水线。`agent-kit-verify`、`agent-kit-risk` 和项目自己的作业都要绿。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
+   MR 已经存在、只改描述：`glab mr update <号> --description-file /tmp/mr.md`。没有 `glab` 时在网页上带完整描述建 MR。更新描述后重新启动 MR 流水线。
+7. **等 CI**：`glab mr view <号> -F json` 看 `head_pipeline.status`，或在 MR 页面看流水线。`agent-kit-verify`、`agent-kit-risk`、`agent-kit-review` 和项目自己的作业都要绿。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
 {%- else %}
-5. **开 PR**：`gh pr create --base "$target"`，描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
-6. **等 CI**：`gh pr checks --watch`。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
+6. **开 PR**（已有 PR 用 `gh pr edit --body-file "$description_file"` 同步报告）：`gh pr create --base "$target" --body-file "$description_file"`，描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
+7. **等 CI**：`gh pr checks --watch`。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
 {%- endif %}
-7. **评审意见**：每条要么修，要么回复为什么不修。评审和修复最多来回 3 轮，还没收敛就交给人。
+8. **评审意见**：每条要么修，要么回复为什么不修。评审和修复最多来回 3 轮，还没收敛就交给人。

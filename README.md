@@ -225,3 +225,21 @@ tests/selftest.sh
 - 内置的栈只有 Python（uv + ruff + pytest）和 Node（npm）；其他栈选"其他"，自己填命令。
 - 生成的脚本在 macOS 自带的 bash 3.2 上可用（`check`、`verify`、`smoke`、`risk`、`doctor` 都跑过）。Stop hook 和 `ralph` 的指纹改用 `git hash-object`，不再依赖 macOS 默认没有的 `md5sum`，但还没在 macOS 上实测；`tests/selftest.sh` 本身用了 GNU sed 和 bash 4 的写法，只能在 Linux（或装了 GNU 工具的机器）上跑。
 - 每日 retro、每周 gc 的定时触发需要自己配（`loops/README.md` 给了 `/loop`、cron、`claude -p`、`codex exec` 的写法），没有自动安装。
+
+## 推送前审核
+
+安装时按 INSTALL.md 扫描本机技能并询问用户。项目内运行 `python3 scripts/review.py --scan .` 可重新查看候选。在 `.agent-kit/project-rules.md` 写“审核技能：技能名”指定项目默认，当前任务可另行指定。未指定使用内置 `kit-review`。指定项缺失时重新选择。
+
+`ship` 在推送前发起独立只读审核，修复后复审。将以下报告填入 PR/MR 描述。CI 检查字段、源提交、目标分支和零阻塞通过结论。真实独立性需对照会话记录。GitLab 把报告放在描述前部，避免长描述截断，修改描述后新建流水线。
+
+## 独立代码审核
+
+- 提交：<完整源分支 SHA>
+- 目标：<目标分支名>
+- 审核者：<独立会话标识和模型>
+- 技能：<实际使用的 skill>
+- 检查范围：<目标 SHA、检查内容与方法>
+- 发现与处置：<问题、位置和复审结果，或未发现>
+- 剩余风险：<风险与未覆盖项，或无>
+- 阻塞数：<未解决数量>
+- 结论：<通过或未通过>

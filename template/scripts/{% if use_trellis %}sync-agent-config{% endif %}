@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-KIT_SKILLS = ["verify", "ship", "retro", "gc"]
+KIT_SKILLS = ["verify", "ship", "kit-review", "retro", "gc"]
 HOOK_CMD = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/stop-check.sh'
 # Droid 的 FACTORY_PROJECT_DIR / CLAUDE_PROJECT_DIR 是当前工作目录，不一定是仓库根
 DROID_HOOK_CMD = '"$(git rev-parse --show-toplevel)"/.claude/hooks/stop-check.sh'

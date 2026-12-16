@@ -9,6 +9,7 @@ _envops:
 _answers_file: .agent-kit/copier-answers.yml
 _message_after_copy: |
   已装好 agent-kit。接下来：
+    0. 按 INSTALL.md 扫描并询问审核技能，可自选，默认 kit-review
     1. cd {{ _copier_conf.dst_path }} && scripts/setup
     2. 编辑 scripts/smoke，让它从真实入口跑通一条核心用户路径
     3. 补 {{ kb }}/architecture.md

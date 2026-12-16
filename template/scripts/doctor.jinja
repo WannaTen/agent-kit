@@ -88,7 +88,9 @@ for f in $kit_scripts; do
   [ ! -x "$f" ] && fail "${f} 不可执行（chmod +x ${f}）"
 done
 
-for name in ship verify retro gc{% if not use_trellis %} task-start decision{% endif %}; do
+grep -Fq 'scripts/review.py --check' {{ ci_file }} || fail "CI 缺少独立审核报告检查"
+[ -s scripts/review.py ] || fail "缺少 scripts/review.py"
+for name in ship kit-review verify retro gc{% if not use_trellis %} task-start decision{% endif %}; do
   [ -f ".agents/skills/$name/SKILL.md" ] || fail "缺少 $name skill"
 done
 [ -s .agent-kit/copier-answers.yml ] || fail "缺少 Copier 答案"

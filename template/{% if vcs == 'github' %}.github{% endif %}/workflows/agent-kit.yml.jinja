@@ -3,7 +3,7 @@
 name: agent-kit
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: {{ (protected_branches.split() or [default_branch]) | tojson }}
   merge_group:   # 开启合并队列后，在"主干 + 排在前面的 PR + 本 PR"的组合上重跑
@@ -60,6 +60,13 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
+      - name: 核对独立审核报告
+        if: github.event_name == 'pull_request'
+        env:
+{% raw %}          REVIEW_BODY: ${{ github.event.pull_request.body }}
+          REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}{% endraw %}
+        run: |
+          printf '%s' "$REVIEW_BODY" | python3 -I scripts/review.py --check "$REVIEW_HEAD" --target "$GITHUB_BASE_REF"
       - name: 用基线版本的规则评估风险
         if: github.event_name == 'pull_request'
         env:

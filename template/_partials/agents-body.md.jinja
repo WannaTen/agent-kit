@@ -16,7 +16,7 @@
 ## 完成的定义
 
 - 改代码后跑 `scripts/check`。{% if use_trellis %}确保 `trellis-check` 也执行该检查。{% endif %}交付代码、规则或配置，或开 {{ pr }} 前按 `verify` 在当前 HEAD 跑 `scripts/verify`，验证受影响的用户路径。报告实测结果和未验证项。
-- 提 {{ pr }} 时用 `ship` 核对目标、跑 `scripts/risk`，按 `{{ pr_template }}` 填写。
+- 提 {{ pr }} 时用 `ship` 核对目标、跑 `scripts/risk`。推送前新开独立只读会话审核，默认用 `kit-review`，用户可指定其他技能。通过后附审核报告，按 `{{ pr_template }}` 填写。
 - 不为了变绿而删除、跳过或放宽测试。新检查用反例验证。基线失败先核实并报告，连续 3 次修复无效时停止并说明阻塞。
 - 保留用户配置。未经授权不修改外部账户、凭据或全局设置。
 
