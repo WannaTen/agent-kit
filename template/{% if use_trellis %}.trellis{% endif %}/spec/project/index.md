@@ -6,7 +6,7 @@
 |---|---|---|
 | [项目专属规则](../../../.agent-kit/project-rules.md) | 禁区、测试、合并和运行约束 | 开工前，交付时核对适用项 |
 | [architecture.md](./architecture.md) | 模块、依赖方向、数据归属、对外契约、核心用户路径 | 跨模块、涉及契约或边界不明时 |
-| [code-standards.md](./code-standards.md) | 硬规则（从 LESSONS.md 升级来的） | 实现和检查时 |
+| [code-standards.md](./code-standards.md) | 硬规则（从 LESSONS.md 升级来的） | 设计、实现和检查时 |
 | [verification.md](./verification.md) | 怎样验证、怎样算合格 | trellis-check 和收尾时 |
 
 Trellis 1.3 用 `task.py add-context` 分别准备 `implement.jsonl` 和 `check.jsonl`。保留项目禁区，只加入相关专项规范。未提供项目约束时加入 `.agent-kit/project-rules.md`，本次要改的文件直接读工作区原文。

@@ -12,6 +12,7 @@
 - 只读问答直接处理。在当前任务中修正错字或注释，只需检查差异和相关引用，不另建任务或写计划。涉及约束、配置或行为的改动走开发流程。
 - 新开发任务{% if team_mode %}先认领 issue，{% endif %}{% if use_trellis %}按 `.trellis/workflow.md` 推进。建分支前确认目标，未指定时用 `scripts/kit target --new`，在任务分支用 `scripts/kit target <目标>` 记录。目标不明先问。给子 agent 补充规范时只选本任务需要的内容，见 `{{ kb }}/index.md`。{% else %}用 `task-start` 确认目标分支和验收条件。{% endif %}不要在其他会话的 checkout 里提交。新 worktree 运行 `scripts/setup`。
 - 改代码查 `{{ kb }}/code-standards.md` 相关条目。涉及模块职责、依赖、状态归属、共享接口或不清楚边界时查 `{{ kb }}/architecture.md`。{% if not use_trellis %}共享设计取舍用 `decision`。{% endif %}
+- 设计和修改前，按风险推演对其他模块、用户行为、系统复杂度和长期维护成本的影响。收到审核意见先独立核实问题，再判断修法。重大取舍、需求变化或不可逆操作先请用户决定。
 
 ## 完成的定义
 

@@ -58,6 +58,14 @@ entry = Path(sys.argv[1]).read_text()
 rules = Path('.agent-kit/project-rules.md').read_text()
 assert len(entry) + len(rules) <= 1500, (len(entry), len(rules))
 assert '只读问答' in entry and 'scripts/verify' in entry and 'scripts/risk' in entry
+assert '先独立核实' in entry
+kb = Path('docs' if sys.argv[1] == 'AGENTS.md' else '.trellis/spec/project')
+standards = (kb / 'code-standards.md').read_text()
+assert '二阶影响' in standards and '三阶影响' in standards and '回退办法' in standards
+skills = Path('.agents/skills')
+assert '长期维护成本' in (skills / 'kit-review/SKILL.md').read_text()
+ship = (skills / 'ship/SKILL.md').read_text()
+assert '先核实' in ship and '不能自行撤销阻塞' in ship
 assert 'scripts/kit upgrade' not in entry and 'docs/agent-kit-setup.md' not in entry
 PY3
 }
