@@ -96,7 +96,7 @@ def show_rules():
     print("\n".join(entries) or "未添加项目风险路径")
     trellis = Path(".agent-kit/AGENTS.kit.md").is_file()
     kb = Path(".trellis/spec/project") if trellis else Path("docs")
-    sources = [Path("AGENTS.md"), kb / "architecture.md", kb / "code-standards.md"]
+    sources = [Path("AGENTS.md"), Path(".agent-kit/planning.md"), kb / "architecture.md", kb / "code-standards.md"]
     if trellis:
         sources.extend([kb / "index.md", kb / "verification.md"])
     print("\n其他规范和约定")

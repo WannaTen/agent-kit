@@ -5,7 +5,7 @@ description: 开始新的开发任务时确认范围、分支和验收条件。�
 
 # 开始开发
 
-1. 遵守 `.agent-kit/project-rules.md`。{% if team_mode %}核对 issue 认领状态{% if vcs == "gitlab" %}（`glab issue view <号> --comments`）{% else %}（`gh issue view <号> --comments`）{% endif %}。他人已认领时先确认，未认领时{% if vcs == "gitlab" %}用 `glab issue update <号> --assignee +<你的用户名>`{% else %}用 `gh issue edit <号> --add-assignee @me`{% endif %} 认领。{% endif %}复用已有验收条件，只补缺失的用户结果、兼容要求和验证方法。
+1. 遵守 `.agent-kit/project-rules.md`。{% if team_mode %}核对 issue 认领状态{% if vcs == "gitlab" %}（`glab issue view <号> --comments`）{% else %}（`gh issue view <号> --comments`）{% endif %}。他人已认领时先确认，未认领时{% if vcs == "gitlab" %}用 `glab issue update <号> --assignee +<你的用户名>`{% else %}用 `gh issue edit <号> --add-assignee @me`{% endif %} 认领。{% endif %}需求不清或涉及方案选择时，先按 `.agent-kit/planning.md` 核实目标和偏好。复用已有验收条件，只补缺失的用户结果、兼容要求和验证方法。
 2. 建分支前按用户指定、已有 {{ pr }} 实际目标、项目约定核对目标。未指定时用 `scripts/kit target --new`。目标不明或冲突就先问，无人值守时停下报告。不要从 upstream 猜。将确认的短分支名记作 `target`。
 3. 已有独立 checkout 就复用。否则设置任务短名 `name`，按以下步骤建 worktree，任一步失败即停。
    ```sh

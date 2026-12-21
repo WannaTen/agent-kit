@@ -50,7 +50,7 @@ expect_out "  失败信息指向缺失的数据" "list 缺少第一项"
 git checkout -q -- .
 
 # 只测固定样例中的模板开销，不给用户的项目内容加长度门槛。
-check_entry_size() {
+check_entry_rules() {
   python3 - "$1" <<'PY3'
 from pathlib import Path
 import sys
@@ -63,13 +63,25 @@ kb = Path('docs' if sys.argv[1] == 'AGENTS.md' else '.trellis/spec/project')
 standards = (kb / 'code-standards.md').read_text()
 assert '二阶影响' in standards and '三阶影响' in standards and '回退办法' in standards
 skills = Path('.agents/skills')
+guide = Path('.agent-kit/planning.md')
+assert str(guide) in entry and 'Ask User' in entry
+plan = guide.read_text()
+assert all(term in plan for term in ('Ask User', '推荐项', '等回答', '重新判断分析深度', '不减少验证'))
+assert all(term in plan for term in ('症状与根因', '用户偏好', '其他领域', '三版', '最强反对意见', '重新评估'))
+if kb == Path('docs'):
+    assert 'trellis-brainstorm' not in plan
+    for name in ('task-start', 'decision'):
+        assert str(guide) in (skills / name / 'SKILL.md').read_text()
+else:
+    assert 'trellis-brainstorm' in entry and str(guide) in (kb / 'index.md').read_text()
+    assert all(term in plan for term in ('prd.md', 'design.md', 'implement.md', '批准最新摘要'))
 assert '长期维护成本' in (skills / 'kit-review/SKILL.md').read_text()
 ship = (skills / 'ship/SKILL.md').read_text()
 assert '先核实' in ship and '不能自行撤销阻塞' in ship
 assert 'scripts/kit upgrade' not in entry and 'docs/agent-kit-setup.md' not in entry
 PY3
 }
-expect_ok "  轻量模式入口保持精简并保留验证和风险提示" check_entry_size AGENTS.md
+expect_ok "  轻量模式入口精简且包含方案选择、验证和审核规则" check_entry_rules AGENTS.md
 echo "== 4. scripts/risk"
 rules=.agent-kit/project-rules.md
 grep -Fq "$rules" AGENTS.md && grep -Fq "$rules" .agents/skills/task-start/SKILL.md && grep -Fq "$rules" .agents/skills/ship/SKILL.md \
@@ -82,6 +94,10 @@ echo 'high data/*' >> .agent-kit/risk-paths.local
   && grep -Fq 'high data/*' "$work/out" && grep -Fq 'docs/code-standards.md' "$work/out" \
   && ok "  子目录里也能查看规则、风险路径和来源" || { bad "  kit rules 输出不完整"; cat "$work/out"; }
 git restore "$rules" .agent-kit/risk-paths.local
+mv .agent-kit/planning.md "$work/planning.md"
+expect_fail "  缺少方案选择指引时自检失败" scripts/doctor
+expect_out "  指出缺少方案选择指引" '缺少 .agent-kit/planning.md'
+mv "$work/planning.md" .agent-kit/planning.md
 mv "$rules" "$work/rules.md"
 expect_fail "  缺少项目规则时自检失败" scripts/doctor
 expect_fail "  缺少项目规则时 rules 返回失败" scripts/kit rules
@@ -383,7 +399,7 @@ sed -i '\#^/.trellis/spec/project/#d' .github/CODEOWNERS
 echo '/.trellis/spec/project/ @alice' >> .github/CODEOWNERS
 expect_ok "  接受项目规范目录统一负责人" scripts/doctor --strict
 git restore .github/CODEOWNERS
-expect_ok "  Trellis 只核对 agent-kit 自己注入的入口开销" check_entry_size .agent-kit/AGENTS.kit.md
+expect_ok "  Trellis 入口精简且方案选择接入原有规划流程" check_entry_rules .agent-kit/AGENTS.kit.md
 expect_ok "  Trellis 自己的任务脚本可用" python3 .trellis/scripts/task.py list
 
 # 模拟 trellis update 覆盖了 settings.json，丢掉 agent-kit 的 hook

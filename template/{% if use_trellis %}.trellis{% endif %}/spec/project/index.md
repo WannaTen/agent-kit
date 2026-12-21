@@ -5,6 +5,7 @@
 | 文件 | 内容 | 什么时候读 |
 |---|---|---|
 | [项目专属规则](../../../.agent-kit/project-rules.md) | 禁区、测试、合并和运行约束 | 开工前，交付时核对适用项 |
+| [方案选择](../../../.agent-kit/planning.md) | 目标、偏好、方案比较与反证 | trellis-brainstorm 和重新评估设计时 |
 | [architecture.md](./architecture.md) | 模块、依赖方向、数据归属、对外契约、核心用户路径 | 跨模块、涉及契约或边界不明时 |
 | [code-standards.md](./code-standards.md) | 硬规则（从 LESSONS.md 升级来的） | 设计、实现和检查时 |
 | [verification.md](./verification.md) | 怎样验证、怎样算合格 | trellis-check 和收尾时 |

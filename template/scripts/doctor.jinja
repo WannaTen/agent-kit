@@ -37,6 +37,10 @@ rules=.agent-kit/project-rules.md
 [ -f "$rules" ] && [ -s "$rules" ] || fail "缺少 $rules 或文件为空"
 git check-ignore -q "$rules" && fail "$rules 被 git 忽略，请加入版本控制"
 grep -Fq "$rules" AGENTS.md 2>/dev/null || fail "AGENTS.md 缺少项目规则入口 $rules"
+planning=.agent-kit/planning.md
+[ -s "$planning" ] || fail "缺少 $planning 或文件为空"
+git check-ignore -q "$planning" && fail "$planning 被 git 忽略，请加入版本控制"
+grep -Fq "$planning" AGENTS.md 2>/dev/null || fail "AGENTS.md 缺少方案选择入口 $planning"
 for f in {{ kb }}/architecture.md {{ kb }}/code-standards.md LESSONS.md docs/agent-kit.md{% if use_trellis %} {{ kb }}/index.md {{ kb }}/verification.md{% endif %}; do
   [ -f "$f" ] || fail "缺少 $f"
 done
