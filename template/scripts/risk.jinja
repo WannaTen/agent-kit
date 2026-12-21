@@ -11,16 +11,20 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-base=""; enforce=0
+base=""; enforce=0; source_commit=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) [ -n "${2:-}" ] || { echo "--base 需要 ref" >&2; exit 2; }; base="$2"; shift 2 ;;
+    --level-at) source_commit=$(git rev-parse --verify "$2^{commit}"); shift 2 ;;
     --enforce) enforce=1; shift ;;
     *) echo "未知参数 $1" >&2; exit 2 ;;
   esac
 done
+if [ -n "$source_commit" ] && [ "$enforce" = 1 ]; then
+  echo "--level-at 与 --enforce 不可同时使用" >&2; exit 2
+fi
 if [ -z "$base" ]; then base=$(scripts/kit target --base); fi
-mb=$(git merge-base "$base" HEAD) || { echo "无法和 $base 比较，请检查目标和历史是否完整" >&2; exit 2; }
+mb=$(git merge-base "$base" "${source_commit:-HEAD}") || { echo "无法和 $base 比较，请检查目标和历史是否完整" >&2; exit 2; }
 rules=${AGENT_KIT_RISK_RULES:-.agent-kit/risk-paths}
 local_rules=${AGENT_KIT_LOCAL_RULES:-.agent-kit/risk-paths.local}
 [ -r "$rules" ] && [ -s "$rules" ] || { echo "缺少风险规则 $rules" >&2; exit 2; }
@@ -41,16 +45,22 @@ is_test() {
 }
 
 # 对比基线和当前工作区（含未提交改动），CI 上工作区是干净的。
-# 不用 mapfile：它是 bash 4 的内建命令，macOS 自带的 bash 3.2 没有。
-# 识别改名（-M）：把测试文件挪个目录不算删除测试。改名的行是「R相似度<TAB>旧路径<TAB>新路径」。
-changes=()
-while IFS= read -r line; do changes+=("$line"); done < <(git diff --name-status -M "$mb")
-[ ${#changes[@]} -eq 0 ] && { echo "风险：无改动"; exit 0; }
-# 从一行 name-status 里取出状态 st、新路径 f、旧路径 old（不是改名时 old 为空）
-parse() {
-  st=${1%%$'\t'*}; f=${1#*$'\t'}; old=""
-  case "$st" in R*) old=${f%%$'\t'*}; f=${f#*$'\t'} ;; esac
-}
+# --level-at 仅供审核策略读取指定提交的风险级别。路径以 NUL 分隔，改名保留两端。
+range=("$mb")
+if [ -n "$source_commit" ]; then range+=("$source_commit"); fi
+changes=(); paths=(); previous=()
+tmp_diff=$(mktemp)
+trap 'rm -f "$tmp_diff"' EXIT
+git diff --name-status -z -M "${range[@]}" > "$tmp_diff"
+while IFS= read -r -d '' st && IFS= read -r -d '' f; do
+  old=""
+  case "$st" in R*) old=$f; IFS= read -r -d '' f ;; esac
+  changes+=("$st"); paths+=("$f"); previous+=("$old")
+done < "$tmp_diff"
+if [ ${#changes[@]} -eq 0 ]; then
+  if [ -n "$source_commit" ]; then echo 0; else echo "风险：无改动"; fi
+  exit 0
+fi
 
 # 1. 按路径规则（改名时新旧路径都算：把文件挪出高风险目录也是高风险改动）
 path_rule() {
@@ -71,8 +81,8 @@ path_rule() {
   done < "$2"
   return 1
 }
-for line in "${changes[@]}"; do
-  parse "$line"
+for i in "${!changes[@]}"; do
+  st=${changes[i]}; f=${paths[i]}; old=${previous[i]}
   for path in "$f" "$old"; do
     [ -n "$path" ] || continue
     path_rule "$path" "$local_rules" || path_rule "$path" "$rules" || true
@@ -83,12 +93,12 @@ done
 weak=()
 assert_re='assert|expect\(|should|grep -q|\.to(Be|Equal|Throw|Match)|assertEqual|assertTrue|require\.|t\.(Error|Fatal)'
 skip_re='pytest\.mark\.(skip|xfail)|unittest\.skip|\b(it|test|describe)\.(skip|only)\(|\bx(it|describe)\(|t\.Skip\('
-for line in "${changes[@]}"; do
-  parse "$line"
+for i in "${!changes[@]}"; do
+  st=${changes[i]}; f=${paths[i]}; old=${previous[i]}
   if [ -n "$old" ] && is_test "$old" && ! is_test "$f"; then weak+=("测试文件 ${old} 移到了测试目录之外（${f}）"); continue; fi
   is_test "$f" || continue
   if [ "$st" = D ]; then weak+=("删除了测试文件 $f"); continue; fi
-  if [ -n "$old" ]; then d=$(git diff -U0 -M "$mb" -- "$old" "$f"); else d=$(git diff -U0 "$mb" -- "$f"); fi
+  if [ -n "$old" ]; then d=$(git --literal-pathspecs diff -U0 -M "${range[@]}" -- "$old" "$f"); else d=$(git --literal-pathspecs diff -U0 "${range[@]}" -- "$f"); fi
   rm_a=$(grep -E '^-[^-]' <<<"$d" | grep -cE "$assert_re" || true)
   add_a=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$assert_re" || true)
   add_s=$(grep -E '^\+[^+]' <<<"$d" | grep -cE "$skip_re" || true)
@@ -98,19 +108,20 @@ done
 for w in ${weak[@]+"${weak[@]}"}; do bump 2 "测试被削弱：$w"; done
 
 # 3. 改动规模
-size=$(git diff --numstat -M "$mb" | awk '{a+=$1; d+=$2} END {print a+d+0}')
+size=$(git diff --numstat -M "${range[@]}" | awk '{a+=$1; d+=$2} END {print a+d+0}')
 [ "$size" -gt 400 ] && bump 1 "改动 $size 行，超过 400 行，考虑拆成可以独立验收的小 {{ pr }}"
 
 # 4. 动了代码却没动测试
 code_changed=0; test_changed=0
-for line in "${changes[@]}"; do
-  parse "$line"
+for i in "${!changes[@]}"; do
+  st=${changes[i]}; f=${paths[i]}; old=${previous[i]}
   if is_test "$f" || { [ -n "$old" ] && is_test "$old"; }; then test_changed=1
   else case "$f" in *.py|*.ts|*.tsx|*.js|*.jsx|*.go|*.rs|*.java|*.kt|*.swift|*.rb) code_changed=1 ;; esac
   fi
 done
 [ $code_changed = 1 ] && [ $test_changed = 0 ] && bump 1 "改了代码但没有改任何测试，说明原因或补测试"
 
+if [ -n "$source_commit" ]; then echo "$level"; exit 0; fi
 names=(低 中 高)
 {
   echo "### 改动风险：${names[$level]}"
@@ -119,8 +130,8 @@ names=(低 中 高)
   for r in ${reasons[@]+"${reasons[@]}"}; do echo "- $r"; done
   echo
   case $level in
-    0) echo "合并条件：CI 通过 + agent 评审无阻塞问题。" ;;
-    1) echo "合并条件：CI 通过 + agent 评审无阻塞问题{% if team_mode %} + 一位同事批准（看设计和取舍，不必逐行读）{% endif %}。" ;;
+    0) echo "合并条件：验证通过，按交付策略审核。" ;;
+    1) echo "合并条件：验证通过，按交付策略审核{% if team_mode %} + 一位同事批准（看设计和取舍，不必逐行读）{% endif %}。" ;;
     2) echo "合并条件：CI 通过 + agent 评审无阻塞问题{% if team_mode %} + CODEOWNERS 所有者批准{% else %} + 你本人确认过这些高风险点{% endif %}。{{ pr }} 里要写清楚为什么必须这样改、用什么验证过。" ;;
   esac
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

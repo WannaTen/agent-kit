@@ -16,7 +16,7 @@
 - [ ] 填写并提交 `docs/agent-kit-setup.md`，注明改动、收益、实际验证结果和待办，删除「（待填写）」
 {%- if vcs == "gitlab" %}
 - [ ] 根目录 `.gitlab-ci.yml` 里有 `include: - local: {{ ci_file }}`，定义了 `stages` 的话包含 `test`；`agent-kit-verify`、`agent-kit-risk` 能被项目的 runner 接走（镜像 `{{ ci_image }}`{% if ci_tags %}，tags `{{ ci_tags }}`{% endif %}，不对就用 `scripts/kit set ci_image=… ci_tags=…` 改）
-- [ ] 推到 GitLab：设置 → 仓库 → 保护分支里 `{{ protected_branches or default_branch }}` 范围内的分支只允许通过 MR 合并；设置 → 合并请求里勾选「流水线必须成功」{% if team_mode %}；保护分支开启「需要代码所有者批准」（GitLab 付费版功能，免费版靠 MR 审批人工把关）{% endif %}
+- [ ] 推到 GitLab：设置 → 仓库 → 保护分支里 `{{ protected_branches or default_branch }}` 范围内按项目要求配置直推权限，严格模式只允许通过 MR 合并；设置 → 合并请求里勾选「流水线必须成功」{% if team_mode %}；保护分支开启「需要代码所有者批准」（GitLab 付费版功能，免费版靠 MR 审批人工把关）{% endif %}
 - [ ] 建一个 `allow-test-weakening` 标签（`scripts/risk` 从 MR 的标签里读它。标签在流水线创建时读取：加标签后要新建一条流水线，重试旧作业看不到新标签）
 - [ ] 提一个故意失败的 MR（比如删掉一条断言），确认 CI 会拦下
 {%- else %}
@@ -54,7 +54,7 @@
 
 `ship` 双向核对长期约束和实现。改动规范时，在 {{ pr }} 中单列「规范变更」，说明变更类型、前后差异、依据和影响。没有改动就省略。
 
-{% if use_trellis %}`.trellis/spec/project/` 下的项目规范默认高风险，其他层的 spec 默认中风险。{% else %}`docs/architecture.md` 和 `docs/code-standards.md` 默认高风险。{% endif %}风险分级只作提示。{% if team_mode %}项目级规范变更在合并前需代码所有者批准。升级会保留已有 CODEOWNERS，按 `scripts/doctor` 的提示在生效的文件中补齐负责人。审批是否强制执行取决于平台设置。{% endif %}
+{% if use_trellis %}`.trellis/spec/project/` 下的项目规范默认高风险，其他层的 spec 默认中风险。{% else %}`docs/architecture.md` 和 `docs/code-standards.md` 默认高风险。{% endif %}高风险需要独立审核和 {{ pr }}。{% if team_mode %}项目级规范变更在合并前需代码所有者批准。升级会保留已有 CODEOWNERS，按 `scripts/doctor` 的提示在生效的文件中补齐负责人。审批是否强制执行取决于平台设置。{% endif %}
 
 ## 日常开发和交付
 
@@ -62,13 +62,28 @@
 
 1. {% if use_trellis %}按 Trellis 流程建任务，`trellis-check` 跑 `scripts/check`。第 3.3 步允许判断无需更新规范。{% else %}用 `task-start` 确认开发目标和验收条件。改代码后跑 `scripts/check`。{% endif %}
 2. 用 `verify` 验证改动。Stop hook 和 pre-push 做早期反馈，CI 执行交付检查。
-3. 开 {{ pr }} 时用 `ship`，按 `scripts/risk` 的结果评审。评审对照任务和 `{{ kb }}/code-standards.md` 相关条目。
+3. 本地提交不要求 {{ pr }}。交付时用 `ship`，以最新目标和整批提交判断。运行 `scripts/risk --base origin/<目标>` 和 `python3 scripts/review.py --plan origin/<目标>`，核对项目规则和平台限制。
 
-| 风险 | 合并条件 |
-|---|---|
-| 低 | CI 绿 + agent 评审无阻塞问题 |
-| 中 | 同上{% if team_mode %} + 一位同事批准（看设计和取舍，不逐行读）{% endif %} |
-| 高（判定规则、共享契约、持久数据、测试被削弱） | 同上 + {% if team_mode %}CODEOWNERS 所有者批准{% else %}你本人确认{% endif %}；测试被削弱还需要 `allow-test-weakening` 标签 |
+## 交付策略与独立审核白名单
+
+当前为 `{{ review_mode }}`。用 `scripts/kit set review_mode=strict` 等命令修改，合入后生效。单次任务可以要求更严格的流程。
+
+| 策略 | 低风险 | 中风险 | 高风险 |
+|---|---|---|---|
+| light 轻量 | 自查 | 自查 | 独立审核和 {{ pr }} |
+| adaptive 自适应（默认） | 自查 | 建议独立审核 | 独立审核和 {{ pr }} |
+| strict 严格 | 独立审核和 {{ pr }} | 独立审核和 {{ pr }} | 独立审核和 {{ pr }} |
+
+在 `.agent-kit/review-exempt` 逐行列仓库相对路径。文件精确匹配，目录带末尾斜杠并递归匹配，区分大小写，不支持通配符。默认空。例如要免审一份说明和一个示例目录，可写入以下两行。
+
+```text
+README.md
+docs/examples/
+```
+
+以目标分支已提交的规则为准。整批差异（含删除及改名前后路径）全部命中才免独立审核和报告。混合改动按正常策略处理。高风险、削弱测试及审核机制本身不可免审。严格模式仍需 {{ pr }}。初次接入或旧目标无配置时仍需报告。
+
+所有模式保留自查、验证、推送授权、已有人工审批和平台保护。{% if team_mode %}中风险需一位同事批准，高风险需 CODEOWNERS 批准。{% else %}高风险需本人确认。{% endif %}削弱测试仍需 `allow-test-weakening`。直推仅在平台和项目允许时使用。直推限制由 `ship` 和平台保护执行，本地 pre-push 仅做快速检查。CI 的审核报告校验仅针对 {{ pr }}。独立审核可以单独进行，结果直接返回会话。{{ pr }} 未做审核时删除整个审核段，已附报告必须通过校验。
 
 **并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 {{ pr }}，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（{% if vcs == "gitlab" %}MR 多了可以开合并结果流水线和合并列车，这两个是 GitLab 付费版功能；其他项目按既有同步策略重跑流水线{% else %}PR 多了就开 GitHub 合并队列，`agent-kit.yml` 已经监听 `merge_group`{% endif %}）。
 
@@ -144,7 +159,7 @@ scripts/kit set lint_cmd="$(printf '%s\n' 'uvx ruff check .' 'uv run mypy src')"
 
 安装时按 INSTALL.md 扫描本机技能并询问用户。项目内运行 `python3 scripts/review.py --scan .` 可重新查看候选。在 `.agent-kit/project-rules.md` 写“审核技能：技能名”指定项目默认，当前任务可另行指定。未指定使用内置 `kit-review`。指定项缺失时重新选择。
 
-`ship` 在推送前发起独立只读审核，开发者先核实问题，再评估修法对其他模块、用户和长期维护的影响。将采纳、改用其他方案或不改的依据写入“发现与处置”。修改后重新验证并复审，对阻塞项有异议时提交反证独立复审。将以下报告填入 PR/MR 描述。CI 检查字段、源提交、目标分支和零阻塞通过结论。真实独立性需对照会话记录。GitLab 把报告放在描述前部，避免长描述截断，修改描述后新建流水线。
+需要审核时，`ship` 在推送前发起独立只读审核，开发者先核实问题，再评估修法对其他模块、用户和长期维护的影响。将采纳、改用其他方案或不改的依据写入“发现与处置”。修改后重新验证并复审，对阻塞项有异议时提交反证独立复审。走 PR/MR 时将以下报告填入描述。CI 检查字段、源提交、目标分支和零阻塞通过结论。真实独立性需对照会话记录。GitLab 把报告放在描述前部，避免长描述截断，修改描述后新建流水线。
 
 ## 独立代码审核
 

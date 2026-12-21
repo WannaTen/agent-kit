@@ -22,6 +22,7 @@ agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.m
 - **几个人开发**（`team_mode`，默认 `false`）。多人的话，还要负责人的 GitHub/GitLab 用户名（`owners`，例如 `@alice @org/core`）。
 - **代码放在哪**（`vcs`，`github` 或 `gitlab`）。情况 B 不用问，adopt 会按 `.gitlab-ci.yml` 和远端地址判断。
 - **新项目的技术栈**（`stack`：`python`、`node` 或 `other`）。情况 B 不用问，adopt 会按项目文件判断。
+- **交付策略**（`review_mode`）。默认 `adaptive`，中风险建议独立审核。`light` 低中风险按需审核，`strict` 强制 PR/MR。所有模式高风险必须审核和 PR/MR。用 `-d review_mode=...` 传入。仅将用户指定的文件或目录逐行写进 `.agent-kit/review-exempt`，目录以 / 结尾，默认留空，保留已有名单。
 - **合并约定**。若有多条开发线、轮换的开发分支或发布分支，核对仓库默认分支、直推跑检查的分支范围和每次任务如何确定目标。用 `-d default_branch=main -d "protected_branches=main dev_* release_*"` 等符合项目约定的值。仅知道目标不固定时用 `-d require_target=true`，不要自行猜目标。
 - **用不用 Trellis**（`use_trellis`，默认 `false`）。只有人提到 Trellis，或者项目里已经有 `.trellis/` 时才相关；已经有的话 adopt 会自动组合，不用问。
 - **用不用 Factory Droid**（`droid`）。情况 B 不用问，项目有 `.factory/` 时 adopt 会自动打开。
@@ -34,7 +35,7 @@ agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.m
 
 安装前运行 `python3 "$KIT/template/scripts/review.py" --scan <项目目录>`，核对当前客户端提供的技能列表和插件。只读候选元数据，排除无关项和重复镜像，不执行发现的技能。已有项目选择先展示并保留，升级不覆盖。
 
-询问用户：“推送前会新开独立会话做 Code Review。可选通用 kit-review（默认）、以下本机候选，或自己指定技能名或路径。你想用哪个？”列出候选的来源和用途，没有候选也要提示可自行指定。用户已明确指定则直接核实。无人值守且未指定时沿用项目选择或默认技能，注明未经人工确认。
+询问用户：“需要独立审核时会新开独立会话做 Code Review。可选通用 kit-review（默认）、以下本机候选，或自己指定技能名或路径。你想用哪个？”列出候选的来源和用途，没有候选也要提示可自行指定。用户已明确指定则直接核实。无人值守且未指定时沿用项目选择或默认技能，注明未经人工确认。
 
 生成后在 `.agent-kit/project-rules.md` 用单行“审核技能：技能名”记录项目选择。优先用可移植的名称或项目相对路径，本机私有路径仅用于本次会话。指定项不可用或有歧义时先问，不能擅自回退。已有 PR/MR 模板保留原文并从项目手册补入报告段。
 

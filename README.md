@@ -233,11 +233,17 @@ tests/selftest.sh
 - 生成的脚本在 macOS 自带的 bash 3.2 上可用（`check`、`verify`、`smoke`、`risk`、`doctor` 都跑过）。Stop hook 和 `ralph` 的指纹改用 `git hash-object`，不再依赖 macOS 默认没有的 `md5sum`，但还没在 macOS 上实测；`tests/selftest.sh` 本身用了 GNU sed 和 bash 4 的写法，只能在 Linux（或装了 GNU 工具的机器）上跑。
 - 每日 retro、每周 gc 的定时触发需要自己配（`loops/README.md` 给了 `/loop`、cron、`claude -p`、`codex exec` 的写法），没有自动安装。
 
+## 按批次交付
+
+本地提交无需 PR/MR。交付时运行 `python3 scripts/review.py --plan origin/main`（换成实际目标）。默认 `adaptive` 低风险自查、中风险建议独立审核。`light` 低中风险按需审核。`strict` 要求 PR/MR 和独立审核。所有模式高风险都要独立审核、人工确认和 PR/MR。用 `scripts/kit set review_mode=strict` 等命令调整。单独审核的结果可以直接返回会话。
+
+独立审核白名单在 `.agent-kit/review-exempt`，默认空。每行一个文件（如 `README.md`）或递归目录（如 `docs/examples/`），不支持通配符。只有整批变更全部匹配目标分支名单且未触及高风险或审核机制时才免独立审核和报告。严格模式仍需 PR/MR。验证、分支保护、推送授权和人工审批照常执行。
+
 ## 推送前审核
 
 安装时按 INSTALL.md 扫描本机技能并询问用户。项目内运行 `python3 scripts/review.py --scan .` 可重新查看候选。在 `.agent-kit/project-rules.md` 写“审核技能：技能名”指定项目默认，当前任务可另行指定。未指定使用内置 `kit-review`。指定项缺失时重新选择。
 
-`ship` 在推送前发起独立只读审核，修复后复审。将以下报告填入 PR/MR 描述。CI 检查字段、源提交、目标分支和零阻塞通过结论。真实独立性需对照会话记录。GitLab 把报告放在描述前部，避免长描述截断，修改描述后新建流水线。
+需要审核时由 `ship` 发起独立只读审核，修复后复审。走 PR/MR 时附以下报告，未审核时省略整个审核段。CI 检查字段、源提交、目标分支和零阻塞通过结论。真实独立性需对照会话记录。GitLab 把报告放在描述前部，避免长描述截断，修改描述后新建流水线。
 
 ## 独立代码审核
 

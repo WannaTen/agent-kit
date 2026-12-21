@@ -42,7 +42,7 @@ except ImportError:  # Python < 3.11：pyproject 退回到纯文本匹配
 KIT = Path(__file__).resolve().parent
 BRANCH = "agent-kit-adopt"
 # 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
-PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent-kit/risk-paths.local", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
+PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent-kit/risk-paths.local", ".agent-kit/review-exempt", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
                  ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
                  ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
                  ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}

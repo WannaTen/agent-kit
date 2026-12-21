@@ -14,7 +14,7 @@ POLICY = Path(".agent-kit/branches.json")
 PROJECT_RULES = Path(".agent-kit/project-rules.md")
 RISK_RULES = Path(".agent-kit/risk-paths.local")
 KEYS = """project_name project_description stack team_mode owners use_trellis droid trellis_platforms
-default_branch protected_branches require_target install_cmd lint_cmd test_cmd test_fast_cmd
+default_branch protected_branches require_target review_mode install_cmd lint_cmd test_cmd test_fast_cmd
 build_cmd vcs ci_image ci_tags""".split()
 
 
@@ -94,6 +94,10 @@ def show_rules():
     entries = [line for line in RISK_RULES.read_text(encoding="utf-8").splitlines()
                if line.partition("#")[0].strip()]
     print("\n".join(entries) or "未添加项目风险路径")
+    exemptions = Path(".agent-kit/review-exempt")
+    if exemptions.is_file():
+        print("独立审核白名单 ·", exemptions)
+        print(exemptions.read_text(encoding="utf-8").rstrip())
     trellis = Path(".agent-kit/AGENTS.kit.md").is_file()
     kb = Path(".trellis/spec/project") if trellis else Path("docs")
     sources = [Path("AGENTS.md"), Path(".agent-kit/planning.md"), kb / "architecture.md", kb / "code-standards.md"]
@@ -107,6 +111,7 @@ def show_rules():
 def status(details):
     print("agent-kit", version(Path.cwd()), " 当前分支", git("branch", "--show-current") or "(detached)")
     policy = json.loads(POLICY.read_text())
+    print("交付策略", policy.get("review_mode", "旧版（严格）"))
     print("默认分支", policy["default"], " 直推 CI", " ".join(policy["push"]))
     try:
         print("合并目标", branch_target())

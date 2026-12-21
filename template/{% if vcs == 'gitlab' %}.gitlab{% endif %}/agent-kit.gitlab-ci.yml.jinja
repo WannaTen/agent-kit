@@ -73,5 +73,8 @@ agent-kit-review:
   script:
     - |
       head="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
-      printf '%s' "$CI_MERGE_REQUEST_DESCRIPTION" |
-        python3 -I scripts/review.py --check "$head" --target "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      target="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      git fetch -q origin "+refs/heads/$target:refs/remotes/origin/$target"
+      BASE="origin/$target"
+      body="${CI_MERGE_REQUEST_DESCRIPTION:-}"
+      {% filter indent(6) %}{% include 'template/_partials/review-ci.sh.jinja' %}{% endfilter %}

@@ -66,7 +66,11 @@ jobs:
 {% raw %}          REVIEW_BODY: ${{ github.event.pull_request.body }}
           REVIEW_HEAD: ${{ github.event.pull_request.head.sha }}{% endraw %}
         run: |
-          printf '%s' "$REVIEW_BODY" | python3 -I scripts/review.py --check "$REVIEW_HEAD" --target "$GITHUB_BASE_REF"
+          BASE="origin/$GITHUB_BASE_REF"
+          target="$GITHUB_BASE_REF"
+          head="$REVIEW_HEAD"
+          body="$REVIEW_BODY"
+          {% filter indent(10) %}{% include 'template/_partials/review-ci.sh.jinja' %}{% endfilter %}
       - name: 用基线版本的规则评估风险
         if: github.event_name == 'pull_request'
         env:

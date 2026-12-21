@@ -49,6 +49,7 @@ python_app() { # 在生成的项目里放入示例 todo CLI
 echo "== 1. 生成：多人模式，Python"
 P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice @bob"
 enter_test_dir "$P"
+expect_ok "  交付策略、白名单和基线报告校验" python3 -B "$kit/tests/delivery.py" "$P"
 expect_ok "  github 治理分析模式与平台、任务来源匹配" check_governance github
 expect_ok "未初始化完成时，普通 doctor 只警告" scripts/doctor
 expect_fail "未初始化完成时，doctor --strict 失败" scripts/doctor --strict

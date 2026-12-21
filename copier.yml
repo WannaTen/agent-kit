@@ -23,6 +23,7 @@ _skip_if_exists:
   - "scripts/smoke"
   - ".agent-kit/project-rules.md"
   - ".agent-kit/risk-paths.local"
+  - ".agent-kit/review-exempt"
   - ".agent-kit/.gitignore"
   - "docs/agent-kit-setup.md"
   - ".github/CODEOWNERS"
@@ -75,6 +76,15 @@ stack:
     Node / TypeScript (npm): node
     其他（自己填命令）: other
   default: python
+
+review_mode:
+  type: str
+  help: 交付策略（高风险始终要求独立审核和合并请求）
+  choices:
+    自适应: adaptive
+    轻量: light
+    严格: strict
+  default: adaptive
 
 team_mode:
   type: bool

@@ -1,0 +1,13 @@
+# 目标分支决定是否免审。旧版和首次接入仍要求报告。
+checker=$(mktemp)
+trap 'rm -f "$checker"' EXIT
+if git cat-file -e "$BASE:scripts/review.py" 2>/dev/null; then
+  git show "$BASE:scripts/review.py" > "$checker"
+else
+  cp scripts/review.py "$checker"
+fi
+set -- --check "$head" --target "$target"
+if git cat-file -e "$BASE:.agent-kit/review-exempt" 2>/dev/null; then
+  set -- "$@" --base "$BASE"
+fi
+printf '%s' "$body" | python3 -I "$checker" "$@"

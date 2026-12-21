@@ -71,14 +71,17 @@ scripts/kit status --customizations > "$work/status"
 grep -q '.agent-kit/risk-paths' "$work/status"
 echo '  ✓ v0.4.0 换源预览、升级保留定制和命令'
 
+echo "docs/examples/" >> .agent-kit/review-exempt
 echo 'high src/other/*' >> .agent-kit/risk-paths.local
 echo '实际接入记录' >> docs/agent-kit-setup.md
 save report
-scripts/kit set default_branch=main 'protected_branches=main dev_* release/*' --dry-run
+scripts/kit set review_mode=strict default_branch=main 'protected_branches=main dev_* release/*' --dry-run
 clean
-scripts/kit set default_branch=main 'protected_branches=main dev_* release/*'
+scripts/kit set review_mode=strict default_branch=main 'protected_branches=main dev_* release/*'
 grep -q 实际接入记录 docs/agent-kit-setup.md
 grep -q src/other .agent-kit/risk-paths.local
+grep -Fxq docs/examples/ .agent-kit/review-exempt
+grep -q strict .agent-kit/branches.json
 grep -Fq 'dev_[^\/]*' .gitlab/agent-kit.gitlab-ci.yml
 grep -Fq 'release\/[^\/]*' .gitlab/agent-kit.gitlab-ci.yml
 save rotate
