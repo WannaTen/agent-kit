@@ -179,6 +179,7 @@ scripts/doctor --strict && scripts/verify
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 启用后在推送前检查工作区（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
 | 最终判定 | `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`（根 `.gitlab-ci.yml` include 它） | `verify` + `risk`（用基线分支的规则评判 PR / MR） |
 | 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start、verify、ship、decision、retro、gc |
+| 持续治理 | `gc` 深度分析、`retro` 专项复盘（默认只读） | 架构演变、接手成本、PR/MR 瓶颈、共性根因和治理效果 |
 | 自我修正 | `retro`、`gc`（按需或定时）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
 | 多人模式 | `.github/CODEOWNERS`（GitLab 是 `.gitlab/CODEOWNERS`）、任务认领、规则所有者 | 只多这三样 |
 

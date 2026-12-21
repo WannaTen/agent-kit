@@ -22,6 +22,23 @@ gen() { # gen <目录> <copier 参数...>
   copier copy --trust --vcs-ref HEAD --defaults -q "$@" "$kit" "$dst" >/dev/null 2>"$work/copier.err" || { cat "$work/copier.err"; return 1; }
 }
 
+check_governance() {
+  python3 - "$1" <<'PY3'
+from pathlib import Path
+import sys
+gc, retro = [Path(f'.agents/skills/{name}/SKILL.md').read_text() for name in ('gc', 'retro')]
+for skill in (gc, retro):
+    assert '分析默认只读' in skill
+assert all(term in gc for term in ('历史演变', '接手评估', '移除候选', '回退办法'))
+assert all(term in retro for term in ('交付效率', '逐页取全', '共性根因', '治理效果', '复发率'))
+assert ('GitLab API' in retro) == (sys.argv[1] == 'gitlab')
+assert ('GitHub API' in retro) == (sys.argv[1] == 'github')
+trellis = Path('.agent-kit/AGENTS.kit.md').exists()
+assert ('docs/decisions/' in gc) != trellis
+assert ('.trellis/tasks/archive/' in retro) == trellis
+PY3
+}
+
 python_app() { # 在生成的项目里放入示例 todo CLI
   ( cd "$1" && git init -q -b main && uv init -q --package --name todo . >/dev/null 2>&1 && uv add -q --dev pytest >/dev/null 2>&1
     cp "$fx/app.py" src/todo/__init__.py; mkdir -p tests; cp "$fx/test_todo.py" tests/; cp "$fx/smoke" scripts/smoke
@@ -32,6 +49,7 @@ python_app() { # 在生成的项目里放入示例 todo CLI
 echo "== 1. 生成：多人模式，Python"
 P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice @bob"
 enter_test_dir "$P"
+expect_ok "  github 治理分析模式与平台、任务来源匹配" check_governance github
 expect_ok "未初始化完成时，普通 doctor 只警告" scripts/doctor
 expect_fail "未初始化完成时，doctor --strict 失败" scripts/doctor --strict
 expect_out "  指出 smoke 没写" "smoke 还没写"
@@ -365,6 +383,7 @@ echo "== 11. Trellis 组合模式"
 T=$work/trellis
 expect_ok "  生成（含 trellis init）" gen "$T" -d project_name=todo -d stack=python -d use_trellis=true -d team_mode=true -d "owners=@alice @bob"
 enter_test_dir "$T"
+expect_ok "  github 治理分析模式与平台、任务来源匹配" check_governance github
 grep -q "<!-- TRELLIS:START -->" AGENTS.md && grep -q "<!-- AGENT-KIT:START -->" AGENTS.md && grep -q "## 本项目特有的注意事项" AGENTS.md \
   && ok "  AGENTS.md 同时有 Trellis 块、AGENT-KIT 块和项目说明" || bad "  AGENTS.md 合并不对"
 python3 - <<'PY2' && ok "  settings.json 同时有 Trellis 和 agent-kit 的 hooks" || bad "  settings.json 合并不对"
@@ -665,6 +684,7 @@ echo "== 17. GitLab"
 L=$work/gitlab
 expect_ok "  生成：GitLab，多人模式" gen "$L" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice" -d vcs=gitlab -d "ci_tags=agent_ci docker"
 enter_test_dir "$L"
+expect_ok "  gitlab 治理分析模式与平台、任务来源匹配" check_governance gitlab
 [ ! -e .github ] && [ -f .gitlab/agent-kit.gitlab-ci.yml ] && [ -f .gitlab-ci.yml ] && [ -f .gitlab/CODEOWNERS ] \
   && [ -f .gitlab/merge_request_templates/Default.md ] && [ -f .gitlab/issue_templates/task.md ] \
   && ok "  生成 .gitlab/ 下的 CI 作业、CODEOWNERS、MR 和 issue 模板，根 .gitlab-ci.yml，没有 .github/" || bad "  GitLab 文件不全"
@@ -711,6 +731,7 @@ git checkout -q -f main
 LT=$work/gitlab-trellis
 expect_ok "  Trellis 模式 + GitLab：生成" gen "$LT" -d project_name=todo -d stack=python -d use_trellis=true -d team_mode=true -d "owners=@alice" -d vcs=gitlab
 enter_test_dir "$LT"
+expect_ok "  gitlab 治理分析模式与平台、任务来源匹配" check_governance gitlab
 grep -q '/.trellis/workflow.md @alice' .gitlab/CODEOWNERS && grep -q 'merge_request_templates/Default.md' AGENTS.md && [ ! -e .github ] \
   && ok "  CODEOWNERS 覆盖 Trellis 流程文件，AGENT-KIT 块指向 MR 模板" || bad "  Trellis + GitLab 渲染不对"
 python_app "$LT"

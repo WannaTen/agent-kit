@@ -1,11 +1,14 @@
 # 定时 loop
 
-以下 loop 按需启用，频率仅供参考。都通过 skill 执行，产出 PR 或报告，走和人一样的 CI。
+以下 loop 按需启用，频率仅供参考。都通过 skill 执行，分析默认只出报告。需要写入记录或实施变更时在任务里明确说明，变更走项目的审核与 CI。
 
 | loop | 频率 | 做什么 |
 |---|---|---|
 | retro | 每天一次 | 复盘返工和红灯，写 LESSONS.md，升级重复教训 |
 | gc | 每周一次 | 清理重复、死代码、违规写法、文档漂移 |
+| gc 深度分析 | 重构前或按月 | 追踪历史设计依据，评估新人接手成本 |
+| retro 交付效率 | 按月 | 分析近 30 天最慢的 PR/MR 和可避免等待 |
+| retro 治理效果 | 措施上线并积累样本后 | 比较复发率、误报和维护成本 |
 | triage（可选） | 每几小时 | 看新 issue：分类、复现、能修的开修复 PR，不能修的补充复现信息 |
 
 ## 怎么触发
@@ -19,13 +22,13 @@ git worktree add ../<项目>-loops origin/<本次任务确认的目标分支>
 **Claude Code 交互会话**（开着就一直跑）：
 
 ```
-/loop 24h 使用 retro skill 复盘自上次以来的改动
+/loop 24h 使用 retro skill 复盘自上次以来的改动并记录到 LESSONS.md
 ```
 
-**无人值守**（cron、Paseo 定时任务、GitHub Actions schedule 都可以），每次是一个新会话。提示里写上「无人值守」，用了 Trellis 的项目里 agent 就不会停下来等人确认：
+**无人值守**（cron、Paseo 定时任务、GitHub Actions schedule 都可以），每次是一个新会话。提示里写明「无人值守」和授权范围，需要人决定时记录并停止：
 
 ```sh
-claude -p "无人值守。使用 retro skill 复盘自上次以来的改动，升级以 PR 形式提交" --permission-mode acceptEdits
+claude -p "无人值守。使用 retro skill 复盘自上次以来的改动并记录到 LESSONS.md，升级以 PR 形式提交" --permission-mode acceptEdits
 codex exec --full-auto "无人值守。按 .agents/skills/gc/SKILL.md 做一次清理，每类问题一个 PR"
 droid exec --auto medium "无人值守。使用 gc skill 做一次清理，每类问题一个 PR"
 ```
