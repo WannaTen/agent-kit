@@ -62,6 +62,10 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 - 代码托管自动判断：有 `.gitlab-ci.yml` 或远端地址含 `gitlab` 就按 GitLab 生成，CI 镜像和 runner tags 沿用根 `.gitlab-ci.yml` 里第一处 `image`、`tags`。判断错了用 `-d vcs=github` 等覆盖。
 - 写好接入任务 `.agent-kit/ADOPT.md`（Trellis 模式同时建 Trellis 任务，`prd.md` 指向 ADOPT.md，只留一份说明）。
 
+**Trellis 角色分工。** `adopt` 只在终端列出 PATH 中找到的 `codex`、`claude`、`droid`，不启动客户端。执行 ADOPT.md 的 agent 先核对实际客户端、模型列表、已有配置和派发能力，再请你选择每个角色。可回答“规划用当前 Codex，开发用 Codex 的模型 B，检查继承主会话，调研沿用原配置”，也可自填或暂不配置。
+
+例如确认用 Codex 开发后，接入 agent 在项目的 `.codex/agents/trellis-implement.toml` 中设置 `model`。只有客户端加载并实际调用该角色时才生效。Trellis 0.6.17 的 Codex 派发模式默认为 `auto`，选用 `inline` 时开发和检查留在主会话。跨客户端分工需要另行交接。无人值守时保留原配置，未验证项写进接入报告，不为验证发起付费调用。
+
 **交接信息从哪来、放在哪。** 接入一个项目需要的信息分三路生成，分两类存放：
 
 | 来源 | 内容 | 写到哪 |

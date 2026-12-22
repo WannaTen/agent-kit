@@ -23,6 +23,7 @@
   3. 用 copier 生成（Trellis 模式会顺带 trellis init 并合并配置）。
   4. 写接入任务 .agent-kit/ADOPT.md（探测结果、待人决定、人补充的注意事项、步骤；Trellis 模式同时建
      Trellis 任务，prd.md 指向 ADOPT.md），提交到分支。
+     组合模式只在终端提示本机 CLI 线索。接入 agent 核实环境后再问用户各角色用哪个客户端和模型。
 接下来让 agent 按 ADOPT.md 把检查命令、smoke、架构文档对接到项目实际情况。
 """
 import json
@@ -597,16 +598,19 @@ def main():
         print("  - " + f.split("\n")[0])
     if facts["todo"]:
         print(f"待人决定：{len(facts['todo'])} 件，见 ADOPT.md「待人决定」")
+    if trellis:
+        # 采用者可能换机器或客户端执行接入任务，不把本机信息提交到项目。
+        commands = [cmd for cmd in ("codex", "claude", "droid") if shutil.which(cmd)]
+        print("当前 PATH 中的候选 CLI（未验证登录、模型或派发能力）：" + ("、".join(commands) or "未找到 codex、claude 或 droid"))
+        print("接入 agent 请先按 ADOPT.md「Trellis 角色分工」核实环境，再问用户各角色用哪个 Code Agent 和模型。")
     print(f"""
 交给 agent 之前，先花几分钟看一遍 .agent-kit/ADOPT.md：
   1. 核对「探测结果」，推断错了直接改；
   2. 在「人补充的注意事项」里写下 agent 从代码里看不出来的事
      （哪些目录按校验和发布不能改、哪些接口有外部用户、哪些命令会碰真实设备……）；
   3. 改完提交：git commit -am "补充接入说明"
-然后让 agent 完成接入任务，例如
-  cd {proj}
-  claude "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
-  droid exec --auto medium "按 .agent-kit/ADOPT.md 完成 agent-kit 接入"
+然后在可用的客户端中打开 {proj}，发送：
+  按 .agent-kit/ADOPT.md 完成 agent-kit 接入
 完成后检查：scripts/doctor --strict && scripts/verify，再开 {'MR' if facts['vcs'] == 'gitlab' else 'PR'} 让人看一遍。""")
 
 
@@ -723,6 +727,25 @@ NOTES_PLACEHOLDER = """<!-- 交给 agent 之前，人在这里写 agent 从代�
 没有就留空。 -->"""
 
 
+TRELLIS_ROLES = """## Trellis 角色分工
+
+首次派发或修改角色配置前，按以下顺序操作。这里的检查与推送前的独立审核分开选择。
+
+1. **只读探查。** 在实际开发环境查看当前客户端及其工具、项目使用的其他客户端和 PATH（如 `command -v codex`、`command -v claude`、`command -v droid`）。核对 `.trellis/.version`、`.trellis/config.yaml`、工作流和角色文件。
+   - 按客户端列出当前模型、已有角色设置、可选模型、能否派发具名角色及依据。只用客户端提供的只读列表、能力说明和非敏感配置字段。
+   - 目录、CLI、注释示例都不能证明已登录或模型可用。无法枚举就标未知，不读凭据、不登录、不启动任务试探。
+2. **展示后询问。** 展示现状和缺口，按实际角色用 Ask User 或对话问：“规划主会话、开发、检查、调研分别用哪个 Code Agent 和模型？可以全部沿用、只改部分、让子角色继承主会话、自填或暂不配置。”
+   - 已明确的选择只核实，不重复问。没有可用候选也允许自填或留待以后。无人值守、未确认或能力无法核实时保留原配置，列出待确认项。
+   - 跨客户端、角色缺失或不支持派发时，说明限制并询问是否手动交接任务目录或暂缓。不要自行替换或安装平台。
+3. **按确认结果落实。** 用户在主客户端选择规划模型，`trellis-brainstorm` 在主会话运行。开发、检查、调研的角色名依次为 `trellis-implement`、`trellis-check`、`trellis-research`。只改确认过的项目级字段，保留其他定制，不改全局设置。沿用时不改，继承时按客户端规则解除对应模型固定。
+   - Codex 用 `.codex/agents/<角色名>.toml` 顶层 `model = "模型ID"`，按需设 `model_reasoning_effort`。Trellis 0.6.17 的 `codex.dispatch_mode` 默认 `auto`，`inline` 在主会话执行开发和检查。切换派发方式需另行确认。
+   - Claude Code 用 `.claude/agents/<角色名>.md`，Droid 用 `.factory/droids/<角色名>.md`，在文件头写 `model: 模型ID`。其他平台按实际支持处理。
+
+只有客户端加载并实际调用该角色时，角色模型才生效。Trellis 不会按阶段切换主会话模型。核对语法、差异和客户端可见的角色，在 `docs/agent-kit-setup.md` 记录分工、配置位置和待办。仅凭配置或 doctor 通过记“未实测”，有实际派发记录能核对角色和模型才记“已验证”。不要为验收发起付费调用。
+
+"""
+
+
 def render_adopt(name, kb, trellis, remaining, kept, facts, notes):
     legacy = "\n".join(f"  - `.agent-kit/legacy/{r}`" for r in remaining) or "  - （没有）"
     keptl = "、".join(f"`{k}`" for k in kept) or "（没有）"
@@ -738,7 +761,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 
 这份文件是一次性的接入说明。里面长期有效的事实，接入时要落到长期位置（见步骤 10），任务结束后不再维护这份文件。
 
-## 独立审核
+{TRELLIS_ROLES if trellis else ""}## 独立审核
 
 运行 `python3 scripts/review.py --scan .`，按 INSTALL.md 询问用户选用的审核技能，允许自行指定，默认 kit-review。保留已有选择和模板，补齐审核报告段。
 
@@ -773,7 +796,7 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 
 ## 步骤
 
-1. **核实探测结果。** 读 README、CI 配置、构建/包管理文件、`CLAUDE.md` 和原有的项目说明，逐条核对「探测结果」和「可能不能随便改的东西」。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
+1. **核实探测结果。** {"先按「Trellis 角色分工」探查并确认选择。" if trellis else ""}读 README、CI 配置、构建/包管理文件、`CLAUDE.md` 和原有的项目说明，逐条核对「探测结果」和「可能不能随便改的东西」。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
 2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，先提交，再用 `scripts/kit set test_cmd=\"…\"` 改对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有；写法见 `docs/agent-kit.md`「改命令和其他参数」）。不要手改答案文件（不会生效），也不要只改脚本（答案和脚本对不上，以后会冲突）。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
 3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
 4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。

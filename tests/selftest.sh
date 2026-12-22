@@ -482,7 +482,21 @@ git add -A; git commit -qm "已有项目"
 echo "dirty" > dirty.txt
 expect_fail "  工作区不干净时拒绝接入" "$kit/adopt" "$E" --ref HEAD
 rm dirty.txt
-expect_ok "  adopt 完成（-d use_trellis=true）" "$kit/adopt" "$E" --ref HEAD -d use_trellis=true
+mkdir "$work/cli"
+printf '#!/bin/sh\ntouch "%s/cli-started"\n' "$work" > "$work/cli/codex"
+chmod +x "$work/cli/codex"
+expect_ok "  adopt 完成（-d use_trellis=true）" env PATH="$work/cli:$PATH" "$kit/adopt" "$E" --ref HEAD -d use_trellis=true
+expect_out "  CLI 只作候选提示" "当前 PATH.*未验证.*codex"
+[ ! -e "$work/cli-started" ] && ! grep -q '当前 PATH' .agent-kit/ADOPT.md \
+  && ok "  不启动 CLI，不写入本机探测结果" || bad "  CLI 探查有副作用"
+python3 - <<'PY' && ok "  接入任务先探查，再询问并按角色配置" || bad "  Trellis 分工指引不完整"
+from pathlib import Path
+task = Path('.agent-kit/ADOPT.md').read_text()
+guide = task.split('## Trellis 角色分工', 1)[1].split('## 独立审核', 1)[0]
+assert guide.index('只读探查') < guide.index('展示后询问') < guide.index('按确认结果落实')
+assert all(key in guide for key in ('trellis-brainstorm', 'trellis-implement', 'trellis-check', 'trellis-research',
+                                   '.codex/agents/', '.claude/agents/', '.factory/droids/', 'inline', '无人值守', '未实测'))
+PY
 [ "$(git branch --show-current)" = agent-kit-adopt ] && ok "  在新分支 agent-kit-adopt 上" || bad "  分支不对"
 grep -q "secret.env" .gitignore && grep -q ".agent-kit/ralph" .gitignore && ok "  .gitignore 保留原内容并补上条目" || bad "  .gitignore 不对"
 head -1 CLAUDE.md | grep -q "@AGENTS.md" && grep -q "提交前跑测试" CLAUDE.md && ok "  CLAUDE.md 保留原内容，开头导入 AGENTS.md" || bad "  CLAUDE.md 不对"
@@ -526,6 +540,7 @@ expect_out "  说明是哪个文件" "settings.json 不是合法的 JSON"
   && ok "  失败后整体撤销：分支、worktree、文件都和接入前一样" || { bad "  失败后留下了残局"; git status --short --ignored; git branch; git worktree list; }
 printf '{"permissions": {}}\n' > .claude/settings.json; git commit -qam "修好 JSON"
 expect_ok "  修好后可以直接重跑" "$kit/adopt" "$F" --ref HEAD
+if grep -q 'Trellis 角色分工' "$work/out" .agent-kit/ADOPT.md; then bad "  轻量模式误问 Trellis 分工"; else ok "  轻量模式跳过角色选择"; fi
 grep -q '^use_trellis: false' .agent-kit/copier-answers.yml && [ ! -e .trellis ] && [ -L .claude/skills ] && ok "  没装 Trellis 的项目默认不用 Trellis" || bad "  默认模式不对"
 [ -x scripts/kit ] && ok "  scripts/kit 可执行" || bad "  scripts/kit 不可执行"
 enter_test_dir "$kit"
@@ -588,9 +603,12 @@ echo "== 15. 已有项目接入：项目已经装了 Trellis（只配 Droid）"
 G=$work/existing-droid; mkdir -p "$G" && enter_test_dir "$G" && git init -q -b main
 cp "$fx/app.py" app.py; printf 'secret.env\n' > .gitignore
 npx --yes --package=@mindfoldhq/trellis@0.6.17 -- trellis init --droid -y -u selftest >/dev/null 2>&1
+sed -i '2i model: inherit' .factory/droids/trellis-implement.md
 rm -f .trellis/.developer; echo 0.6.16 > .trellis/.version   # 模拟和 agent-kit 固定的版本不同
 git add -A; git commit -qm "已有 Trellis 项目"
 expect_ok "  adopt 完成（不指定 use_trellis）" "$kit/adopt" "$G" --ref HEAD
+grep -q 'Trellis 角色分工' .agent-kit/ADOPT.md && git diff --quiet main -- .factory/droids/trellis-implement.md \
+  && ok "  已有 Trellis 也提示分工，保留原模型" || bad "  分工提示缺失或原模型被覆盖"
 grep -q "^use_trellis: true" .agent-kit/copier-answers.yml && grep -q "自动用 Trellis 组合模式" .agent-kit/ADOPT.md && ok "  已装 Trellis：自动用组合模式" || bad "  没自动识别已有的 Trellis"
 grep -q '^0.6.16$' .trellis/.version && ok "  没有重新安装 Trellis" || bad "  .trellis/.version 被改了"
 grep -q '\*\*Trellis 版本。\*\*.*0.6.16.*0.6.17' .agent-kit/ADOPT.md && ok "  版本不同写进待人决定" || bad "  待人决定里没有 Trellis 版本"
