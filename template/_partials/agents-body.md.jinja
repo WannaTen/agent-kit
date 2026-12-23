@@ -13,11 +13,11 @@
 - 开发前先判断分析深度。需求不清或要出方案时，{% if use_trellis %}在 `trellis-brainstorm` 中{% endif %}按 `.agent-kit/planning.md` 核实目标。偏好影响选择时用 Ask User 给出推荐和选项。有设计空间时比较三版并尝试推翻首选。
 - 新开发任务{% if team_mode %}先认领 issue，{% endif %}{% if use_trellis %}按 `.trellis/workflow.md` 推进。建分支前确认目标，未指定时用 `scripts/kit target --new`，在任务分支用 `scripts/kit target <目标>` 记录。目标不明先问。给子 agent 补充规范时只选本任务需要的内容，见 `{{ kb }}/index.md`。{% else %}用 `task-start` 确认目标分支和验收条件。{% endif %}不要在其他会话的 checkout 里提交。新 worktree 运行 `scripts/setup`。
 - 改代码查 `{{ kb }}/code-standards.md` 相关条目。涉及模块职责、依赖、状态归属、共享接口或不清楚边界时查 `{{ kb }}/architecture.md`。{% if not use_trellis %}共享设计取舍用 `decision`。{% endif %}
-- 设计和修改前，按风险推演对其他模块、用户行为、系统复杂度和长期维护成本的影响。收到审核意见先独立核实问题，再判断修法。重大取舍、需求变化或不可逆操作先请用户决定。
+- 先找职责归属，核实现有做法能否满足需求，按风险评估用户影响和维护成本。收到审核意见先独立核实问题，再判断修法。重大取舍、需求变化或不可逆操作先请用户决定。
 
 ## 完成的定义
 
-- 改代码后跑 `scripts/check`。{% if use_trellis %}确保 `trellis-check` 也执行该检查。{% endif %}交付代码、规则或配置，或开 {{ pr }} 前按 `verify` 在当前 HEAD 跑 `scripts/verify`，验证受影响的用户路径。报告实测结果和未验证项。
+- 改代码后跑 `scripts/check`{% if use_trellis %}（在 `trellis-check` 中执行）{% endif %}。交付代码、规则或配置，或开 {{ pr }} 前按 `verify` 在当前 HEAD 跑 `scripts/verify`，验证受影响的用户路径。报告实测结果和未验证项。
 - 本地提交不触发审核或 {{ pr }}。交付用 `ship` 按整批变更跑 `scripts/risk`，核对目标、策略和免审白名单。需独立审核时默认用 `kit-review`。开 {{ pr }} 按 `{{ pr_template }}` 填写。
 - 不为了变绿而删除、跳过或放宽测试。新检查用反例验证。基线失败先核实并报告，连续 3 次修复无效时停止并说明阻塞。
 - 保留用户配置。未经授权不修改外部账户、凭据或全局设置。
