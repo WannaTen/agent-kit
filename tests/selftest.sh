@@ -36,6 +36,25 @@ assert ('GitHub API' in retro) == (sys.argv[1] == 'github')
 trellis = Path('.agent-kit/AGENTS.kit.md').exists()
 assert ('docs/decisions/' in gc) != trellis
 assert ('.trellis/tasks/archive/' in retro) == trellis
+manual = Path('docs/agent-kit.md').read_text()
+assert '## 架构一致性' in manual and '新增违规必须失败' in manual
+assert '架构越界' in retro
+skills = Path('.agents/skills')
+assert '架构检查' in (skills / 'verify/SKILL.md').read_text()
+assert '逐项比较新旧依赖' in (skills / 'kit-review/SKILL.md').read_text()
+kb = '.trellis/spec/project' if trellis else 'docs'
+assert f'{kb}/architecture.md' in (skills / 'ship/SKILL.md').read_text()
+assert all(t in gc for t in ('可维护性评估', '修改和影响', '验证和回退', '分阶段重构', '退出条件'))
+assert '分阶段重构' in retro and '质量基线' in Path('docs/agent-kit-setup.md').read_text()
+assert not Path('guides/quality.md').exists()
+assert ('现有 Trellis 任务' in gc) == trellis
+if trellis:
+    assert not Path('docs/code-standards.md').exists()
+    index = Path(kb, 'index.md').read_text()
+    assert '## Pre-Development Checklist' in index and '## Quality Check' in index
+    link = '../../../.agents/skills/verify/SKILL.md'
+    assert link in Path(kb, 'verification.md').read_text()
+    assert Path(kb, link).samefile(skills / 'verify/SKILL.md')
 PY3
 }
 
@@ -47,6 +66,7 @@ python_app() { # 在生成的项目里放入示例 todo CLI
 }
 
 echo "== 1. 生成：多人模式，Python"
+expect_ok "接入前只读探查按提交取证，不执行项目，也不把线索当结论" python3 "$kit/tests/assessment.py"
 P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice @bob"
 enter_test_dir "$P"
 expect_ok "  交付策略、白名单和基线报告校验" python3 -B "$kit/tests/delivery.py" "$P"
@@ -67,6 +87,12 @@ expect_ok "  单元测试仍然通过（它们没覆盖存储）" uv run pytest 
 expect_fail "  scripts/verify 被 smoke 拦下" scripts/verify
 expect_out "  失败信息指向缺失的数据" "list 缺少第一项"
 git checkout -q -- .
+sed -i '/except ValueError as e:/a\            save(args.db, [])' src/todo/__init__.py
+expect_ok "  失败分支丢失数据，原有单测仍绿" uv run pytest -q
+expect_fail "  错误提示正确但数据损坏，补强后的 smoke 拦截" scripts/verify
+expect_out "  由失败后的状态断言拦截" "失败后原有数据被改变"
+git restore src/todo/__init__.py
+expect_ok "  恢复后原数据和重试结果正确" scripts/smoke
 
 # 只测固定样例中的模板开销，不给用户的项目内容加长度门槛。
 check_entry_rules() {
@@ -81,6 +107,7 @@ assert '先独立核实' in entry
 kb = Path('docs' if sys.argv[1] == 'AGENTS.md' else '.trellis/spec/project')
 standards = (kb / 'code-standards.md').read_text()
 assert '二阶影响' in standards and '三阶影响' in standards and '回退办法' in standards
+assert '最小复杂度' in standards and '旧路径' in standards
 skills = Path('.agents/skills')
 guide = Path('.agent-kit/planning.md')
 assert str(guide) in entry and 'Ask User' in entry
@@ -552,6 +579,54 @@ expect_out "  列出是哪个文件" "没有被 git 跟踪.*scripts/check"
 grep -q '本地检查' scripts/check && ! git rev-parse -q --verify agent-kit-adopt >/dev/null && ok "  被忽略的文件原样保留，没建分支" || bad "  被忽略的文件被改动或建了分支"
 enter_test_dir "$kit"
 
+echo "== 13b. 已有项目的架构一致性"
+boundary=$work/boundary
+mkdir -p "$boundary/tests" "$boundary/docs" "$boundary/scripts"
+enter_test_dir "$boundary"
+git init -q -b main
+echo "CLI 经 service 访问 storage，旧入口 cli_legacy.py 暂时除外。" > docs/architecture.md
+echo "项目约定：入口只展示结果" > docs/code-standards.md
+echo 'def read(): return "ready"' > storage.py
+printf 'import storage\ndef status(): return storage.read()\n' > service.py
+printf 'import service\nprint(service.status())\n' > cli.py
+printf 'import storage as db\nprint(db.read())\n' > cli_legacy.py
+printf '#!/bin/sh\nset -eu\ntest "$(python3 cli.py)" = ready\n' > scripts/smoke
+chmod +x scripts/smoke
+cp "$fx/architecture.py" tests/test_architecture.py
+git add -A && git commit -qm "现有依赖约束和一项例外"
+expect_ok "  接入含架构测试的项目" "$kit/adopt" "$boundary" --ref HEAD -d install_cmd=-
+git diff --quiet main -- docs/code-standards.md && grep -q '分阶段重构' .agent-kit/ADOPT.md \
+  && ok "  原样保留项目规范，接入任务要求判断保障是否有效" || bad "  规范被替换或缺少处置要求"
+grep -q '架构规范与检查候选.*docs/architecture.md.*tests/test_architecture.py' .agent-kit/ADOPT.md \
+  && git diff --quiet main -- docs/architecture.md tests/test_architecture.py \
+  && ok "  提示并保留原有架构约束" || bad "  架构线索遗漏或原文件被改写"
+expect_ok "  已确认的旧入口仍可用" scripts/verify
+# 架构测试检查依赖关系，原 smoke 只覆盖新入口。先证明漏检，再保护迁移期间的旧用户。
+sed -i 's/print(db.read())/print("wrong")/' cli_legacy.py
+expect_ok "  反例：旧入口已坏，原有架构测试和 smoke 仍绿" scripts/verify
+echo 'test "$(python3 cli_legacy.py)" = ready || { echo "旧入口结果不兼容"; exit 1; }' >> scripts/smoke
+expect_fail "  补强原有 smoke 后能发现同一缺陷" scripts/verify
+expect_out "  由旧入口断言拦截" "旧入口结果不兼容"
+git restore cli_legacy.py
+expect_ok "  迁移前两个入口都能正常使用" scripts/verify
+git commit -qm "先保护旧入口" -- scripts/smoke
+printf 'from storage import read\nprint(read())\n' > cli.py
+expect_ok "  绕过服务层时功能仍正常" scripts/smoke
+expect_fail "  快检查拦截新增依赖" scripts/check
+expect_out "  指出越界" "新增越界依赖.*cli.py.*storage"
+git show main:cli.py > cli_legacy.py
+expect_fail "  违规总数没变，CI 的 verify 仍拦截" env CI=true scripts/verify
+expect_out "  不允许新入口替换存量例外" "新增越界依赖"
+git show main:cli.py > cli.py
+expect_fail "  修复存量时要求清除失效例外" scripts/verify
+expect_out "  提示收紧例外" "移除已失效的例外"
+sed -i 's/^EXCEPTIONS = .*/EXCEPTIONS = set()/' tests/test_architecture.py
+expect_ok "  清除失效例外后复验通过" scripts/verify
+git restore cli_legacy.py tests/test_architecture.py
+expect_ok "  回退迁移仍保留两入口的行为保护" scripts/verify
+grep -q '旧入口结果不兼容' scripts/smoke && ok "  回退未丢失补强的检查" || bad "  回退丢失检查"
+enter_test_dir "$kit"
+
 echo "== 14. Factory Droid"
 DR=$work/droid
 expect_ok "  Trellis 模式只配 Droid：生成" gen "$DR" -d project_name=todo -d stack=python -d use_trellis=true -d droid=true -d trellis_platforms=--droid -d team_mode=true -d "owners=@alice"
@@ -604,9 +679,16 @@ G=$work/existing-droid; mkdir -p "$G" && enter_test_dir "$G" && git init -q -b m
 cp "$fx/app.py" app.py; printf 'secret.env\n' > .gitignore
 npx --yes --package=@mindfoldhq/trellis@0.6.17 -- trellis init --droid -y -u selftest >/dev/null 2>&1
 sed -i '2i model: inherit' .factory/droids/trellis-implement.md
+mkdir -p .trellis/spec/project
+for doc in index architecture code-standards verification; do
+  echo "已有项目规范 $doc" > ".trellis/spec/project/$doc.md"
+done
 rm -f .trellis/.developer; echo 0.6.16 > .trellis/.version   # 模拟和 agent-kit 固定的版本不同
 git add -A; git commit -qm "已有 Trellis 项目"
 expect_ok "  adopt 完成（不指定 use_trellis）" "$kit/adopt" "$G" --ref HEAD
+git diff --quiet main -- .trellis/spec && [ ! -e .agent-kit/legacy/.trellis/spec ] \
+  && grep -q '已有 spec 和索引' .agent-kit/ADOPT.md && grep -q '分阶段重构' .agent-kit/ADOPT.md \
+  && ok "  保留已有 Trellis 规范并引导按层复用" || bad "  Trellis 项目知识未正确保留"
 grep -q 'Trellis 角色分工' .agent-kit/ADOPT.md && git diff --quiet main -- .factory/droids/trellis-implement.md \
   && ok "  已有 Trellis 也提示分工，保留原模型" || bad "  分工提示缺失或原模型被覆盖"
 grep -q "^use_trellis: true" .agent-kit/copier-answers.yml && grep -q "自动用 Trellis 组合模式" .agent-kit/ADOPT.md && ok "  已装 Trellis：自动用组合模式" || bad "  没自动识别已有的 Trellis"
@@ -690,9 +772,13 @@ enter_test_dir "$kit"
 
 J=$work/existing-pnpm; mkdir -p "$J" && enter_test_dir "$J" && git init -q -b main
 printf '{"name":"web","scripts":{"lint":"eslint .","typecheck":"tsc --noEmit","build":"vite build","test":"vitest run"}}\n' > package.json
+mkdir 模块
+touch 模块/boundaries.test.ts .dependency-cruiser.cjs
 echo "lockfileVersion: '9.0'" > pnpm-lock.yaml
 git add -A; git commit -qm "已有项目"
 expect_ok "  pnpm 项目：adopt 完成" "$kit/adopt" "$J" --ref HEAD -d use_trellis=false
+grep -q '架构规范与检查候选.*执行情况待核实.*\.dependency-cruiser.cjs.*模块/boundaries.test.ts' .agent-kit/ADOPT.md \
+  && ok "  依赖规则和边界测试仅列为候选" || bad "  缺失 Node 架构检查候选"
 grep -qx 'pnpm install --frozen-lockfile' scripts/setup && grep -qx 'pnpm run lint' scripts/check && grep -qx 'pnpm run typecheck' scripts/check \
   && grep -qx 'pnpm run build' scripts/verify && grep -qx 'pnpm test' scripts/verify && ok "  命令都用 pnpm 和 package.json 里已有的 scripts" || bad "  pnpm 命令不对"
 grep -q 'pnpm/action-setup' .github/workflows/agent-kit.yml && grep -q 'cache: pnpm' .github/workflows/agent-kit.yml && ok "  CI 装 pnpm" || bad "  CI 没装 pnpm"

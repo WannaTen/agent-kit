@@ -14,4 +14,9 @@ grep -q "2. \[ \] 写周报" <<<"$list" || { echo "list 缺少第二项：$list"
 
 if uv run todo --db "$db" add "   " 2>"$tmp/err"; then echo "空内容应该失败" >&2; exit 1; fi
 grep -q "不能为空" "$tmp/err" || { echo "空内容的错误提示不对" >&2; exit 1; }
+after=$(uv run todo --db "$db" list)
+[ "$after" = "$list" ] || { echo "失败后原有数据被改变：$after" >&2; exit 1; }
+uv run todo --db "$db" add "改好后重试" >/dev/null
+after=$(uv run todo --db "$db" list)
+[ "$after" = "$list"$'\n'"3. [ ] 改好后重试" ] || { echo "重试后的清单不对：$after" >&2; exit 1; }
 echo "smoke 通过"
