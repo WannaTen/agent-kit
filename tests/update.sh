@@ -103,6 +103,35 @@ if grep -q 'v0.5.0/review' "$work/details"; then exit 1; fi
 "$cli" align complete '已核对原工作流，保留全量 CI'
 echo '  ✓ 旧待办补齐中间版本，未启用的可选能力不阻止结项'
 
+project ledger --vcs-ref v0.5.1
+scripts/kit upgrade --ref v0.6.1
+scripts/kit align unknown v0.6.0/task '等项目负责人核对任务'
+echo '用户保留的记录' >>"$task"
+save ledger
+"$cli" update
+grep -q '用户保留的记录' "$task"
+test "$(grep -c 'scripts/kit align audit' "$task")" = 1
+scripts/kit align >"$work/ledger.txt"
+grep -q 'v0.6.2/audit' "$work/ledger.txt"
+grep -q '等项目负责人核对任务' "$work/ledger.txt"
+save upgrade
+scripts/kit align audit HEAD^ >"$work/project-audit"
+(cd docs && "$cli" align audit HEAD^) >"$work/global-audit"
+cmp "$work/project-audit" "$work/global-audit"
+reject '未验证' "$cli" align complete '盘点不能代替验收'
+clean
+# 全局盘点使用本机工具和已提交的 Git 对象，不能执行项目内脚本。
+printf '#!/bin/sh\ntouch unexpected\n' >scripts/kit
+echo 'open("unexpected", "w")' >.agent-kit/audit.py
+echo 'echo SECRET || true' >>scripts/verify
+"$cli" align audit HEAD^ >"$work/recheck"
+cmp "$work/global-audit" "$work/recheck"
+test ! -e unexpected
+reject '无法读取项目提交' "$cli" align audit no-such-base
+git restore scripts/kit .agent-kit/audit.py scripts/verify
+clean
+echo '  ✓ 旧决定保留，盘点不执行项目脚本、不结项、不写文件'
+
 project light --vcs-ref v0.5.1 -d review_mode=light
 git -C "$AGENT_KIT_HOME" tag -d v0.5.1
 reject "缺少历史标签 v0.5.1" "$cli" update

@@ -130,8 +130,8 @@ def parse_args():
     status.add_argument("--customizations", action="store_true")
     align = commands.add_parser(
         "align",
-        help="查看迁移事项，记录决定或验收",
-        usage='agent-kit align [done|skip|unknown ID "依据" | complete "验收依据"]',
+        help="查看迁移事项，按提交只读盘点，记录决定或验收",
+        usage='agent-kit align [audit [项目基线提交] | done|skip|unknown ID "依据" | complete "验收依据"]',
     )
     align.add_argument("actions", nargs="*", metavar="操作")
     commands.add_parser("doctor", help="运行当前项目自检").add_argument(
@@ -202,6 +202,17 @@ def project_command(args, current):
             ["scripts/doctor", *(["--strict"] if args.strict else [])], cwd=project
         )
     clean_install()
+    if args.cmd == "align" and args.actions[:1] == ["audit"]:
+        # 全局入口只运行已安装的工具，项目脚本和未提交的修改都不参与盘点。
+        return subprocess.call(
+            [
+                sys.executable,
+                "-I",
+                HOME / "template/.agent-kit/audit.py",
+                *args.actions[1:],
+            ],
+            cwd=project,
+        )
     # 直接复用发布版入口，老项目不需要先运行自己的旧升级器。
     kit = runpy.run_path(str(HOME / "template/scripts/kit"))
     if args.cmd == "status":

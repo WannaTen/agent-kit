@@ -294,8 +294,8 @@ def main(argv=None, *, cache=None):
     action.add_argument("--check", action="store_true", help="只检查生成区域是否同步")
     action.add_argument("--plan", metavar="BASE", help="用目标提交的白名单预判 HEAD 的普通 PR/MR 验证范围")
     commands.add_parser("status", allow_abbrev=False, help="本地自检").add_argument("--customizations", action="store_true")
-    align = commands.add_parser("align", help="查看迁移事项，记录决定或验收",
-                                usage='scripts/kit align [done|skip|unknown ID "依据" | complete "验收依据"]')
+    align = commands.add_parser("align", help="查看迁移事项，按提交只读盘点，记录决定或验收",
+                                usage='scripts/kit align [audit [项目基线提交] | done|skip|unknown ID "依据" | complete "验收依据"]')
     align.add_argument("actions", nargs="*", metavar="操作")
     target = commands.add_parser("target", help="查看或记录当前任务的合并目标", allow_abbrev=False)
     mode = target.add_mutually_exclusive_group()
@@ -328,6 +328,8 @@ def main(argv=None, *, cache=None):
     elif opts.cmd == "rules":
         show_rules()
     elif opts.cmd == "align":
+        if opts.actions[:1] == ["audit"]:
+            return subprocess.call([sys.executable, "-I", ".agent-kit/audit.py", *opts.actions[1:]])
         return subprocess.call([sys.executable, "-I", ".agent-kit/alignment.py", "--align", *opts.actions])
     elif opts.cmd == "ci":
         args = ["--plan", opts.plan] if opts.plan is not None else ["--check" if opts.check else "--sync"]

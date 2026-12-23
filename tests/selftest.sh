@@ -38,6 +38,11 @@ assert ('docs/decisions/' in gc) != trellis
 assert ('.trellis/tasks/archive/' in retro) == trellis
 manual = Path('docs/agent-kit.md').read_text()
 assert '## 架构一致性' in manual and '新增违规必须失败' in manual
+assert '用同一反例复验' in manual and 'scripts/kit align audit' in manual
+assert 'scripts/kit align audit' in gc and 'scripts/kit align audit' in retro
+assert '同一反例改进前后' in Path('.agents/skills/ship/SKILL.md').read_text()
+if 'stack: python' in Path('.agent-kit/copier-answers.yml').read_text().splitlines():
+    assert 'Python CLI 保存失败' in manual and 'Node 项目给共享配置' not in manual
 assert '架构越界' in retro
 skills = Path('.agents/skills')
 assert '架构检查' in (skills / 'verify/SKILL.md').read_text()
@@ -880,6 +885,7 @@ expect_ok "  include 是单个字符串：adopt 完成" "$kit/adopt" "$PWD" --re
 enter_test_dir "$kit"
 echo
 expect_ok "旧版升级、分支轮换、定制保护和自检回归" "$kit/tests/maintenance.sh"
+expect_ok "分别复验多包漏检和既有兼容检查，保留有效保障" "$kit/tests/audit.sh"
 expect_ok "本地工具、跨版本项目更新与工作流对齐待办" "$kit/tests/update.sh"
 echo "通过 ${pass}，失败 $failn"
 [ $failn -eq 0 ]

@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -78,6 +79,52 @@ class Assessment(unittest.TestCase):
         self.assertIn("未识别", out)
         self.assertIn("未知", out)
         self.assertNotIn("评估通过", out)
+
+    def test_project_entrypoints_survive_sampling(self):
+        for i in range(15):
+            self.put(f"packages/p{i:02}/package.json", "{}")
+            self.put(f"packages/p{i:02}/example.test.js", "test")
+        self.put("scripts/verify", "npm test")
+        self.put("scripts/smoke", "test -s file")
+        self.git("add", ".")
+        self.git("commit", "-qm", "many packages")
+        report = self.assess()
+        self.assertRegex(report, "测试与构建入口候选.*共 16 项.*scripts/verify")
+        self.assertRegex(report, "测试与冒烟检查候选.*共 16 项.*scripts/smoke")
+        self.assertEqual(report.count("packages/"), 18)
+
+    def test_compare_commits(self):
+        self.put("packages/old/legacy.test.js", "old")
+        self.put("packages/ui/package.json", '{"scripts":{"test":"skip || true"}}')
+        self.put(".gitlab-ci.yml", "test:\n  allow_failure: true # PRIVATE")
+        self.put("scripts/smoke", "touch side_effect")
+        self.git("add", ".")
+        self.git("commit", "-qm", "before")
+        base = self.git("rev-parse", "HEAD")
+        self.git("rm", "-q", "packages/old/legacy.test.js")
+        self.put("packages/ui/package.json", '{"scripts":{"test":"node --test"}}')
+        self.put(".gitlab-ci.yml", "test:\n  script: npm test")
+        self.put("packages/new/current.test.js", "new")
+        self.put("scripts/smoke", "touch other_side_effect")
+        self.git("add", ".")
+        self.git("commit", "-qm", "after")
+        self.put("tests/test_pending.py", "untracked")
+        before = self.git("status", "--porcelain")
+        report = subprocess.check_output(
+            [sys.executable, "-I", KIT / "template/.agent-kit/audit.py", "HEAD^"],
+            cwd=self.root,
+            text=True,
+        )
+        self.assertIn(base, report)
+        self.assertIn(self.git("rev-parse", "HEAD"), report)
+        self.assertRegex(report, "移除 1 项.*legacy.test.js")
+        self.assertRegex(report, "新增 1 项.*current.test.js")
+        self.assertRegex(report, "修改 1 项.*scripts/smoke")
+        self.assertRegex(report, "基线 .*packages/ui/package.json:1")
+        self.assertEqual(report.count("allow_failure"), 1)
+        for text in ("test_pending", "PRIVATE", "side_effect"):
+            self.assertNotIn(text, report)
+        self.assertEqual(self.git("status", "--porcelain"), before)
 
     def test_no_head_or_mixed_modes_leave_repository_alone(self):
         for extra, expected in (([], "没有可读的 HEAD"), (["--ref", "HEAD"], "用法")):

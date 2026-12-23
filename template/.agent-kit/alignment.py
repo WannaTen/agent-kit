@@ -16,7 +16,8 @@ MARKER = "<!-- agent-kit:alignment -->"
 RANGE = re.compile(r"^模板范围 `([^`\n]+)` → `([^`\n]+)`\r?$", re.MULTILINE)
 
 
-INSTRUCTION = "先运行 `scripts/kit align` 查看适用事项，按项目手册记录决定和验收依据，验收后用 `scripts/kit align complete` 标明已对齐版本。"
+INSTRUCTION = "用 `scripts/kit align` 查看适用事项，按项目手册记录决定和验收依据，验收后用 `scripts/kit align complete` 标明已对齐版本。"
+AUDIT = "从 `scripts/kit align audit` 开始只读盘点。复验时可附上改进前的项目提交，对照同一反例和预期断言。"
 
 
 def pending():
@@ -343,6 +344,8 @@ def record():
         text = text[: match.start(1)] + f"{old}` → `{new}" + text[match.end(2) :]
         if "scripts/kit align" not in text:
             text += "\n" + INSTRUCTION + "\n"
+        if "scripts/kit align audit" not in text:
+            text += "\n" + AUDIT + "\n"
         path.write_text(text)
     else:
         path = create_task()
@@ -360,7 +363,7 @@ def record():
 
 由用户决定何时开始。升级工具本身不授权修改项目规范、放宽门禁或推送。
 
-{INSTRUCTION}
+{INSTRUCTION}{AUDIT}
 
 ## 目标和验收
 

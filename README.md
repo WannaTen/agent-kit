@@ -216,7 +216,7 @@ agent-kit doctor --strict && scripts/verify
 ```
 
 - `agent-kit status` 默认只看本地，`--check` 才查上游。安装目录有改动时升级会停止，工具不会自行清理或覆盖。
-- 指定本地版本可用 `agent-kit upgrade --ref v0.6.0`。给两次 `update` 加相同的 `--ref v0.6.0`，本机已换版时会拒绝应用。全局命令拒绝降级。使用开发提交的项目请从包含原提交的模板仓库走下方项目入口。
+- 指定本地版本可用 `agent-kit upgrade --ref v0.6.2`。给两次 `update` 加相同的 `--ref v0.6.2`，本机已换版时会拒绝应用。全局命令拒绝降级。使用开发提交的项目请从包含原提交的模板仓库走下方项目入口。
 - 全局入口用本机模板重建项目原版和目标版，不把个人安装路径写入团队的 Copier 答案。原路径失效时仍可用 `agent-kit set 键=值` 改参数，或用 `agent-kit status --customizations` 核对定制。缺少旧标签时先补齐可信来源并重新 `agent-kit upgrade`。
 - 从 `v0.4.0` 升级可直接用全局命令。旧版没有审核策略选项时保留 `strict`。已有明确配置的项目沿用原值。新项目仍默认 `adaptive`。
 
@@ -244,6 +244,19 @@ agent-kit align complete "核心路径、误改和回退结果见任务验收记
 
 以上 ID 为示例，只处理实际列出的事项。项目内可用同参数的 `scripts/kit align`。必需项待确认或任何事项标为未验证时，不能结项。未知项有依据后用同一个 ID 更新。可选项默认不阻塞。完成全盘审核并记录验收依据后，再归档 Trellis 任务或移除轻量待办。将 `.agent-kit/alignment.json` 随项目提交。它保留最近一次对齐版本、决定依据和当前未结事项，更早的历史查 Git。仅升级、删除任务或归档都不会记为通过，旧项目无记录时显示「未记录」。
 
+#### 按提交盘点和复验
+
+从 `v0.6.2` 起，全局命令和项目内的 `scripts/kit align audit` 都能按需盘点。没有对齐任务也可使用。全局入口使用本机安装的工具，项目入口使用仓库中的脚本。
+
+```sh
+agent-kit align audit               # 查看项目 HEAD 的检查和规范线索
+agent-kit align audit HEAD~3        # 示例，换成改进前的项目提交
+```
+
+命令只读本地 Git 对象，不执行项目测试、不写任务、不触发 CI。按文件名列出架构、项目规范、测试、CI 和交付规则的候选，提示可能放行失败的位置。指定基线时还列出增删和修改。每组最多展示 10 项。未提交改动、非标准路径、外部配置和真实平台要求需要另查。
+
+让项目 agent 用 `gc` 对照手册和项目现有约束，结合 `retro` 选历史故障。按授权在隔离副本中分别复验改进前后的正常路径、同一误改和恢复。只有预期断言捕获错误才算拦截。用 `ship` 核对证据，再决定是否结项。见[复验示例](guides/quality.md#6-升级后复验同一个问题)。
+
 #### 使用项目内入口
 
 ```sh
@@ -263,9 +276,9 @@ scripts/kit upgrade                       # 升级到模板最新发布的版本
 
 ```sh
 KIT=/新版解压位置/agent-kit
-"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.0 --dry-run --diff
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.2 --dry-run --diff
 # 确认后再执行
-"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.0
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.2
 scripts/kit status
 git status --short
 git diff
@@ -336,6 +349,8 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 ```sh
 tests/selftest.sh
 ```
+
+可单独运行 `tests/update.sh` 验证跨版本迁移、对齐记录和旧待办，或运行 `tests/audit.sh` 验证多人 Node 项目和单人自定义构建。演练只使用临时项目。
 
 用模板生成真实项目（示例 todo CLI），验证下列行为：生成和初始化检查、故意改坏代码被 smoke 拦下（单元测试仍然是绿的）、风险判断和测试削弱识别、Stop hook、doctor 的各种损坏检测、ralph 的停止条件、pre-push 拦截、单人/多人/Node 模式生成、copier update 保留项目自己的改动；Trellis 模式下的合并结果、被覆盖后的检测和修复、SubagentStop hook、风险分级、升级 agent-kit 后 Trellis 块和项目说明都保留；已有项目接入时各类冲突文件的处理；doctor 发现偶发失败的 `| grep -q` 写法；doctor 发现变量名后紧跟中文的写法、发现 agent-kit 自己的脚本丢了可执行位、而不要求项目原有的 `scripts/` 文件可执行；Factory Droid：只配 Droid 的 Trellis 项目、Claude Code 和 Droid 同时配、不用 Trellis 时的 `.factory/settings.json`、Stop hook 在子目录触发、hook 丢失后 doctor 发现并由 setup 修复、已装 Trellis（只配 Droid）的项目接入；接入时的探测：pip + unittest + 固定旧版 ruff + GitLab 的项目（setup/check/verify 用项目自己的命令、不引入 uv 和 pytest，ADOPT.md 列出 CI 原样命令、校验和文件、ruff 排除项，按 GitLab 生成 CI 作业、CODEOWNERS、MR 模板并在根 `.gitlab-ci.yml` 末尾加 include，待人决定里有分支、ruff 排除，`--notes` 写进人补充的注意事项，没登记 Trellis 身份也能建任务），没有 lint 的项目不加 ruff、`-d` 覆盖探测结果，pnpm 项目用 package.json 已有的 scripts 并在 CI 装 pnpm；CI 里 `scripts/setup` 不修复生成文件、verify 能拦下；GitLab：生成的 CI 文件是合法 YAML、带 runner tags，CODEOWNERS 和风险规则覆盖 `.gitlab/`、`.gitlab-ci.yml`，doctor 发现根文件缺 include、检查生效的根目录 CODEOWNERS，在本地模拟 risk 作业（削弱测试没标签时失败、有标签放行、MR 改了 `scripts/risk` 也用目标分支的版本），Trellis + GitLab；已有 GitLab 项目根 CI 的几种写法（include 列表、`stages` 里没有 `test`、include 是单个字符串）；硬检查回归用例：测试文件改名不算削弱、挪出测试目录算，risk-paths 行尾注释，Stop hook 发现改坏的未跟踪文件（没有 md5sum 也行），pre-push 拒绝推送非 HEAD 和有未提交改动的情况，doctor 发现 copier 留下的冲突标记，按文档用 `copier update -d` 改命令，ralph 区分同样的和不同的失败、默认 claude 白名单含项目命令，adopt 失败后整体撤销、可以重跑，merge_group 上 risk 出结果；`scripts/kit`：工作区不干净、参数名写错、缺 `=` 时拒绝，一次改多个参数（含多行命令）不留冲突，`show` 不列内部字段，`upgrade` 保留 `set` 改过的命令和项目自己的改动；没装 Trellis 的项目接入时默认不用 Trellis，已装 Trellis 的自动组合、不重新安装，版本不同写进待人决定。
 

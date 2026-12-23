@@ -1,0 +1,8 @@
+[
+  {
+    "id": "audit",
+    "type": "optional",
+    "title": "按提交对照项目检查",
+    "check": "用 scripts/kit align audit 定位线索。给出改进前的项目提交可对照检查变化，实际效果按手册用同一反例复验。"
+  }
+]

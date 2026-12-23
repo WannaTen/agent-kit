@@ -30,6 +30,7 @@
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -197,36 +198,8 @@ def gitlab_include(proj: Path):
 
 
 def quality_evidence(proj, revision):
-    """接入前后均可复查同一提交。只查 Git 对象，不执行仓库中的命令或输出命令原文。"""
-    files = run(["git", "ls-tree", "-rz", "--name-only", revision], cwd=proj, capture=True)
-    paths = [p for p in files.stdout.split("\0") if p and p.isprintable() and "`" not in p]
-    boundary = (
-        r"(?:^|/)(?:architecture\.md|\.importlinter|\.?dependency-cruiser(?:\.config)?\.[cm]?js)$"
-        r"|(?:^|[/._-])(?:test[._-](?:architecture|boundar(?:y|ies))|"
-        r"(?:architecture|boundar(?:y|ies))[._-](?:test|spec))\."
-    )
-    for label, pattern in (
-        ("架构规范与检查", boundary),
-        ("项目规范", r"^\.trellis/spec/(?:.*/)?index\.md$|(?:^|/)(?:code-standards|contributing)\.md$"),
-        ("测试与冒烟检查", r"(?:^|/)(?:test[^/]*\.py|[^/]+[._-](?:test|spec)\.[^/]+|smoke)$"),
-        ("CI 配置", r"^(?:\.github/workflows/[^/]+\.ya?ml|\.gitlab-ci\.yml|\.gitlab/.*\.ya?ml)$"),
-    ):
-        match = re.compile(pattern, re.I).search
-        hits = [p for p in paths if match(p)]
-        sample = "、".join(f"`{p}`" for p in hits[:10]) or "未识别，请核对实际入口"
-        yield f"{label}候选（按文件名，共 {len(hits)} 项，最多列 10 项，执行情况待核实）：{sample}"
-
-    # 仅输出命中的固定词和位置。允许失败的可能是可选作业，必须追到实际测试才能判断。
-    flags = r"(continue-on-error|allow_failure):[[:blank:]]*true|\|\|[[:blank:]]*true|--passWithNoTests|no test specified"
-    result = run(["git", "-c", "core.quotePath=false", "grep", "--no-color", "--no-textconv",
-                  "-nIoE", "-e", flags, revision, "--", ".github/workflows/", ".gitlab-ci.yml",
-                  ".gitlab/*.yml", ".gitlab/*.yaml", "package.json", "scripts/check", "scripts/verify"],
-                 cwd=proj, capture=True, check=False)
-    if result.returncode not in (0, 1):
-        yield "无法读取检查配置，失败能否阻止交付未知"
-    elif result.stdout:
-        hits = [s.removeprefix(revision + ":").expandtabs() for s in result.stdout.splitlines() if "`" not in s]
-        yield "可能放行失败或没有用例，查对应作业和退出码（最多 10 处）：" + "、".join(f"`{s}`" for s in hits[:10])
+    audit = runpy.run_path(str(KIT / "template/.agent-kit/audit.py"))
+    return audit["quality_evidence"](proj, revision)
 
 
 def detect(proj: Path, ans: dict, trellis: bool) -> dict:
