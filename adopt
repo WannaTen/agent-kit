@@ -2,6 +2,7 @@
 """把 agent-kit 接入一个已有项目。
 
 用法：
+  /workspace/agent-kit/adopt --assess <项目目录>    只读列出 HEAD 的质量线索，不安装或运行项目
   /workspace/agent-kit/adopt <项目目录> [--ref <模板版本>] [--notes <文件>] [-d 键=值 ...]
 
   -d 会原样传给 copier，例如 -d use_trellis=true -d team_mode=true -d "owners=@alice"。
@@ -24,7 +25,7 @@
   4. 写接入任务 .agent-kit/ADOPT.md（探测结果、待人决定、人补充的注意事项、步骤；Trellis 模式同时建
      Trellis 任务，prd.md 指向 ADOPT.md），提交到分支。
      组合模式只在终端提示本机 CLI 线索。接入 agent 核实环境后再问用户各角色用哪个客户端和模型。
-接下来让 agent 按 ADOPT.md 把检查命令、smoke、架构文档对接到项目实际情况。
+接下来让 agent 按 ADOPT.md 判断保障是否有效，补强缺口，分阶段处理结构问题。
 """
 import json
 import os
@@ -48,6 +49,9 @@ PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent
                  ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
                  ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}
 MERGED = {"AGENTS.md", ".claude/settings.json", ".factory/settings.json"}
+# 初次接入保留同名规范。以后仍走 Copier 三方合并，让新项目也能升级模板规则。
+EXISTING_SPECS = {"docs/code-standards.md", ".trellis/spec/project/code-standards.md",
+                  ".trellis/spec/project/index.md", ".trellis/spec/project/verification.md"}
 SETTINGS = [".claude/settings.json", ".factory/settings.json"]
 
 
@@ -189,12 +193,46 @@ def gitlab_include(proj: Path):
     return False, (f"根 `.gitlab-ci.yml` 的 include 不是列表写法，没有自动修改。把 `{GITLAB_CI}` 加进 include：\n\n"
                    f"  ```yaml\n  {snippet.replace(chr(10), chr(10) + '  ')}\n  ```")
 
+
+def quality_evidence(proj, revision):
+    """接入前后均可复查同一提交。只查 Git 对象，不执行仓库中的命令或输出命令原文。"""
+    files = run(["git", "ls-tree", "-rz", "--name-only", revision], cwd=proj, capture=True)
+    paths = [p for p in files.stdout.split("\0") if p and p.isprintable() and "`" not in p]
+    boundary = (
+        r"(?:^|/)(?:architecture\.md|\.importlinter|\.?dependency-cruiser(?:\.config)?\.[cm]?js)$"
+        r"|(?:^|[/._-])(?:test[._-](?:architecture|boundar(?:y|ies))|"
+        r"(?:architecture|boundar(?:y|ies))[._-](?:test|spec))\."
+    )
+    for label, pattern in (
+        ("架构规范与检查", boundary),
+        ("项目规范", r"^\.trellis/spec/(?:.*/)?index\.md$|(?:^|/)(?:code-standards|contributing)\.md$"),
+        ("测试与冒烟检查", r"(?:^|/)(?:test[^/]*\.py|[^/]+[._-](?:test|spec)\.[^/]+|smoke)$"),
+        ("CI 配置", r"^(?:\.github/workflows/[^/]+\.ya?ml|\.gitlab-ci\.yml|\.gitlab/.*\.ya?ml)$"),
+    ):
+        match = re.compile(pattern, re.I).search
+        hits = [p for p in paths if match(p)]
+        sample = "、".join(f"`{p}`" for p in hits[:10]) or "未识别，请核对实际入口"
+        yield f"{label}候选（按文件名，共 {len(hits)} 项，最多列 10 项，执行情况待核实）：{sample}"
+
+    # 仅输出命中的固定词和位置。允许失败的可能是可选作业，必须追到实际测试才能判断。
+    flags = r"(continue-on-error|allow_failure):[[:blank:]]*true|\|\|[[:blank:]]*true|--passWithNoTests|no test specified"
+    result = run(["git", "-c", "core.quotePath=false", "grep", "--no-color", "--no-textconv",
+                  "-nIoE", "-e", flags, revision, "--", ".github/workflows/", ".gitlab-ci.yml",
+                  ".gitlab/*.yml", ".gitlab/*.yaml", "package.json", "scripts/check", "scripts/verify"],
+                 cwd=proj, capture=True, check=False)
+    if result.returncode not in (0, 1):
+        yield "无法读取检查配置，失败能否阻止交付未知"
+    elif result.stdout:
+        hits = [s.removeprefix(revision + ":").expandtabs() for s in result.stdout.splitlines() if "`" not in s]
+        yield "可能放行失败或没有用例，查对应作业和退出码（最多 10 处）：" + "、".join(f"`{s}`" for s in hits[:10])
+
+
 def detect(proj: Path, ans: dict, trellis: bool) -> dict:
     """按项目文件推断 copier 答案，并收集要写进 ADOPT.md 的探测结果和待人决定的事。
 
     只给出有依据的推断，每条都带上依据；推断不出来的留空，交给接入任务和人。"""
     found, todo, hints, data = [], [], [], {}
-    tracked = git(proj, "ls-files").splitlines()
+    tracked = git_z(proj, "ls-files")
     names = {Path(t).name for t in tracked}
 
     # 接入起点仅用于核对接入改动，不能推断项目长期的合并策略。
@@ -402,6 +440,7 @@ def detect_python(proj, names, trellis, found, hints, todo, platforms):
         s = f" -s {tdir}" if tdir else ""
         out["test_cmd"], out["test_fast_cmd"] = f"{run} -m unittest discover{s}", f"{run} -m unittest discover{s} -f"
         found.append(f"测试：标准库 unittest（依据：有 `{tdir or '.'}/test*.py`，依赖里没有 pytest）→ `{out['test_cmd']}`")
+        hints.append("按文件名推测使用 unittest。核对 discover 收集的实际用例，零用例也可能成功退出。")
     else:
         found.append("测试：没找到测试，`scripts/check`、`verify` 用模板默认（pytest），接入任务要改")
     return out
@@ -507,9 +546,21 @@ def stash(proj: Path, rel: str, moved: list):
 
 
 def main():
-    proj, ref, data, notes = parse_args(sys.argv[1:])
+    assess = sys.argv[1:2] == ["--assess"]
+    if assess and len(sys.argv) != 3:
+        die("用法：adopt --assess <项目目录>")
+    proj, ref, data, notes = parse_args(sys.argv[2:] if assess else sys.argv[1:])
     if not (proj / ".git").exists():
         die(f"{proj} 不是 git 仓库的根目录")
+    revision = git(proj, "rev-parse", "--verify", "HEAD")
+    if not revision:
+        die("没有可读的 HEAD，先从首条用户路径确定要保护的行为")
+    if assess:
+        print(f"只读探查 {revision}（不含未提交改动）。线索未验证，缺少证据时结论为未知。")
+        for line in quality_evidence(proj, revision):
+            print("-", line)
+        print(f"按 {KIT / 'guides/quality.md'} 沿一条用户路径和一次典型改动核实。已接入项目也可用 gc 做可维护性评估。")
+        return
     if run(["git", "status", "--porcelain"], cwd=proj, capture=True).stdout.strip():
         die("工作区有未提交的改动，先提交或暂存再接入")
     if (proj / ".agent-kit/copier-answers.yml").exists():
@@ -529,7 +580,8 @@ def main():
     ans = answers(data)
     trellis = ans.get("use_trellis", "false").lower() in ("true", "1", "yes")
     facts = detect(proj, ans, trellis)
-    facts["before"] = git(proj, "rev-parse", "HEAD")
+    facts["before"] = revision
+    facts["found"].extend(quality_evidence(proj, revision))
     # 探测出的答案走 --data-file（JSON 也是合法 YAML）：多行命令和引号原样保留；-d 给的值优先
     dfile = Path(tempfile.mkstemp(suffix=".yml")[1])
     dfile.write_text(json.dumps(facts["data"], ensure_ascii=False))
@@ -633,7 +685,7 @@ def build(proj, name, trellis, rendered, facts, notes, dfile, dflags, refflags):
         target = proj / rel
         if not (target.exists() or target.is_symlink()):
             continue
-        if rel in PROJECT_OWNED:
+        if rel in PROJECT_OWNED or rel in EXISTING_SPECS:
             kept.append(rel)
         else:
             stash(proj, rel, moved)
@@ -652,7 +704,8 @@ def build(proj, name, trellis, rendered, facts, notes, dfile, dflags, refflags):
         moved.append(".claude/skills/*（已移到 .agents/skills/）")
 
     print("生成 agent-kit 文件……")
-    run(["copier", "copy", "--trust", "--defaults", "--overwrite", "-q", *refflags, *dflags, str(KIT), str(proj)], capture=True)
+    skip = [arg for rel in kept if rel in EXISTING_SPECS for arg in ("--skip", rel)]
+    run(["copier", "copy", "--trust", "--defaults", "--overwrite", "-q", *skip, *refflags, *dflags, str(KIT), str(proj)], capture=True)
     dfile.unlink(missing_ok=True)
 
     # 非 Trellis 模式：在这里合并 settings.json 和 .gitignore（Trellis 模式由 sync-agent-config 做）
@@ -755,7 +808,7 @@ def render_adopt(name, kb, trellis, remaining, kept, facts, notes):
     base = facts["start"]
     return f"""# 接入 agent-kit：{name}
 
-agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，从 `{base}` 拉出）。`scripts/setup`、`check`、`verify` 已按下面的「探测结果」生成；smoke、架构文档还是通用模板，**还没有对接本项目的实际情况**。这个任务就是做这件事。
+骨架从 `{base}` 的 `{facts['before']}` 生成，位于 `agent-kit-adopt`。安装、检查命令和保留的项目文件都待核实。探测结果只提供线索，尚未验证已有保障是否有效。
 
 目标：`scripts/doctor --strict` 和 `scripts/verify` 在本项目上真实地通过，并且能拦下故意引入的错误；项目原有的行为、测试和 CI 一个都不丢。
 
@@ -797,26 +850,31 @@ agent-kit 的骨架已经装进这个已有项目（分支 `agent-kit-adopt`，�
 ## 步骤
 
 1. **核实探测结果。** {"先按「Trellis 角色分工」探查并确认选择。" if trellis else ""}读 README、CI 配置、构建/包管理文件、`CLAUDE.md` 和原有的项目说明，逐条核对「探测结果」和「可能不能随便改的东西」。弄清楚：项目怎么启动、测试怎么跑、有没有 lint/类型检查、核心用户路径是什么。
-2. **对接检查命令。** 确认 `scripts/setup`、`check`、`verify` 跑的就是**项目已经在用**的命令，CI 里有而这里没有的检查要补上（或说明为什么不需要）。不要引入项目没有的工具链（项目只用 unittest 就不换 pytest，项目没用 ruff 就不加 ruff）。命令要改时，先提交，再用 `scripts/kit set test_cmd=\"…\"` 改对应的 `install_cmd`、`lint_cmd`、`test_cmd`、`test_fast_cmd`、`build_cmd`（多条命令每行一条，`-` 表示没有；写法见 `docs/agent-kit.md`「改命令和其他参数」）。不要手改答案文件（不会生效），也不要只改脚本（答案和脚本对不上，以后会冲突）。核对完再运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。
-3. **处理红色基线。** 如果项目现有的测试或 lint 本来就不全绿：不要在这个任务里批量修复或批量格式化旧代码，也不要删测试。把现状记进 `LESSONS.md`，让 check 只覆盖当前能通过的部分（例如对新加的 lint 只检查改动的文件），并在 PR/MR 里列出遗留问题。
-4. **写 smoke。** `scripts/smoke` 从项目真实入口（CLI、HTTP 服务、页面）走一遍最核心的用户路径，用临时目录/临时端口/临时数据，断言用户能看到的结果。
-5. **写架构文档。** 核对 `{kb}/architecture.md`，只补缺失的模块职责、依赖方向、数据归属、对外契约和核心用户路径。保留现有有效内容，避免逐文件登记、复述功能实现或配置用法。项目已有的架构文档（比如根目录的 ARCHITECTURE.md）：要么把内容并进来，要么在这里链接过去，不要维护两份。
+2. **评估后对接。** 沿一条核心用户路径和一次典型修改，对照接入前代码、测试和返工记录。检查用例是否真的被收集、断言能否发现误改、失败能否阻止交付。逐项决定保留、补强、分阶段重构或待核实。反复失守时核实设计根因，列出保护行为、逐步迁移和移除旧路径的条件，接入不顺带大改业务代码。
+   - 复用有效的项目命令。核对 `scripts/setup`、`scripts/check`、`scripts/verify` 和 CI 的实际范围，保留原有检查。缺口先补原有工具，确需更换时说明依据和迁移成本。核对后运行 `scripts/setup`（启用 git hooks{"、登记 Trellis 身份" if trellis else ""}）。命令变更先提交，再用 `scripts/kit set`，见 `docs/agent-kit.md`「改命令和其他参数」。
+3. **处理红色基线。** 对照接入前提交复现并区分存量失败和新增问题。保留原检查及失败证据，不为变绿缩小范围、跳过失败或放宽断言。未解决的必要检查标为验收未通过，报告影响和下一步。
+4. **核实或补强 smoke。** `scripts/smoke` 从真实入口走一条核心路径，在隔离环境中断言用户可见结果。有写入时还要验证失败后的数据和恢复方式，已有测试完整覆盖时复用其证据。
+5. **核对架构一致性。** 沿核心路径核对 `{kb}/architecture.md` 中的模块职责、依赖方向、数据归属和对外契约。只补缺失的长期约束，已有文档直接链接。现状与约定冲突时先查原因，不把现状直接写成规则。
+   - 即使没有候选文件，也要查已有测试、lint、构建和 CI。选最易误改的明确边界，核实哪些命令实际执行对应检查。缺口先给出最小测试方案，按确认范围复用项目工具接入步骤 2，避免重复跑或引入新框架。
+   - 例如 CLI 不得直连存储，在隔离样例里验证合法调用通过、越界调用被预期检查拦截，恢复后复验。已确认的历史例外按具体依赖记录，不按总数放行。若 `docs/agent-kit.md` 有「架构一致性」一节，按该节核对。
 6. **迁移原有规则。** 先读已有的 `.agent-kit/project-rules.md`（若存在）。核对原 `CLAUDE.md`、原 AGENTS.md 和人补充的注意事项，把确认长期有效的项目约束合并到 `.agent-kit/project-rules.md`，保留原有规则，冲突时先问人。已有专项规范只加链接，编码规范放在 `{kb}/code-standards.md`{"或 `.trellis/spec/` 对应的层" if trellis else ""}。旧模板未提供项目规则文件时，沿用 `AGENTS.md` 末尾的项目说明。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
 7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
 8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths.local`（旧模板没有此文件时用 `.agent-kit/risk-paths`）：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
-{"9. **补 Trellis 规范。** 用 `trellis-spec-bootstrap` 根据现有代码起草 `.trellis/spec/` 里用得到的层，用不到的层删掉。" if trellis else "9. （不用 Trellis，跳过。）"}
+{"9. **对接 Trellis。** 核对已有 spec 和索引，缺少的层按需用 `trellis-spec-bootstrap` 补齐。项目级只留跨模块约束和索引，领域规则放对应层。已有权威说明直接链接。任务验收与迁移计划留在 Trellis 任务中。按角色选取相关上下文，避免重写现有规范或另建流程。" if trellis else "9. **核对知识入口。** 项目架构与代码规范沿用现有 docs，必要时在模板中链接。迁移计划留在任务或设计决策中。"}
 10. **把长期事实落到长期位置。** 「探测结果」「可能不能随便改的东西」「人补充的注意事项」里核实过、以后还有效的内容，不能只留在这份文件里：
     - 禁改目录及原因、测试限制、合并与部署约定 → 步骤 6 的项目专属规则。启动方式等事实留在 README 或 `AGENTS.md` 末尾
-    - 能机械检查的（比如某目录不能被格式化）→ 写成检查（ruff/pre-commit 的排除、`scripts/doctor` 或测试），并在 `{kb}/code-standards.md` 写明
+    - 能可靠验证的约束 → 复用项目测试、类型或 lint，在所属规范引用实际检查。`doctor` 负责自检 agent-kit 配置
     - 高风险目录 → 步骤 8 的风险路径文件
     - 命令、主干分支 → 用 `scripts/kit set` 写进 `.agent-kit/copier-answers.yml`（见步骤 2）
 
 ## 完成标准
 
 - `scripts/doctor --strict` 通过；`scripts/verify` 在 HEAD 上通过。
-- 故意改坏一处核心逻辑，`scripts/verify` 会失败（smoke 或测试拦下），改回后通过。在报告里写明改了什么、哪一步拦下的。
+- 在隔离样例中故意改坏一处核心逻辑，`scripts/verify` 会因预期断言失败，恢复后通过。在报告里写明改了什么、哪一步拦下的。
 - 项目原有的测试一个没删、没跳过、断言没放宽（`scripts/risk --base {base}` 不报"测试被削弱"）；原有的 CI 还在。
 - CI 里原有的每项检查，要么 `scripts/verify` 也覆盖了，要么在报告里说明为什么不需要。
+- 在接入报告中列出关键边界、对应测试或 lint、本地和 CI 的执行入口、反例结果及未覆盖项。没有明确边界或只能人工审核时写明依据，不虚报自动覆盖。
+- 同一报告记录步骤 2 的判断依据、首要缺口和复测办法。需要分阶段重构时写清每步验收、回退与旧路径退出条件。历史不足时将趋势标为未知。
 - 没有批量改动和接入无关的业务代码。
 - `.agent-kit/legacy/` 已清空删除，`AGENTS.md` 里没有「原有的项目说明（待整理）」。
 - 对照接入前的提交 `{facts["before"]}`，用 `git diff --stat {facts["before"]}`、`git status --short` 核对新增、修改、删除和原配置去向。在 `docs/agent-kit-setup.md` 永久记录变化、收益、实际命令、验证结果及未生效项，区分已配置与已验证，完成后删掉标题里的「（待填写）」。不要抄入密钥。

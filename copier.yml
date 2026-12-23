@@ -12,7 +12,7 @@ _message_after_copy: |
     0. 按 INSTALL.md 扫描并询问审核技能，可自选，默认 kit-review
     1. cd {{ _copier_conf.dst_path }} && scripts/setup
     2. 编辑 scripts/smoke，让它从真实入口跑通一条核心用户路径
-    3. 补 {{ kb }}/architecture.md
+    3. 核对 {{ kb }}/architecture.md 和项目规范，按核心路径验证现有保障
     4. scripts/doctor --strict && scripts/verify
   完整的初始化清单见 docs/agent-kit.md 的「初始化验收」。
 # 这些文件生成一次后归项目所有：已存在就不覆盖（已有项目接入时保护项目自己的版本），copier update 也不再改

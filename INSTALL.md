@@ -2,7 +2,7 @@
 
 人对你说「按这份文件给 <项目> 装 agent-kit」时，照下面做。这份文件所在的目录就是 agent-kit，下面记作 `$KIT`（用绝对路径）。
 
-agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.md`、`scripts/check`、`verify`、`smoke`、`risk`、`doctor`、git hooks、agent 的 Stop hook、skills、CI。装完以后，你和其他 agent 在这个项目里都要遵守生成的 `AGENTS.md`。
+接入的目标是让项目获得经过验证的保护。按[质量体系建设指南](guides/quality.md)选择一条核心路径和一次典型修改，判断已有能力该保留、补强还是分阶段重构。指南留在工具库，日常开发按生成的 `AGENTS.md` 执行。
 
 ## 1. 先看清楚是哪种情况
 
@@ -28,6 +28,8 @@ agent-kit 装进项目的是一套和 agent 协作的规则和检查：`AGENTS.m
 - **用不用 Factory Droid**（`droid`）。情况 B 不用问，项目有 `.factory/` 时 adopt 会自动打开。
 
 不要问检查命令。情况 B 由 adopt 按项目文件探测；情况 A 按技术栈生成默认命令，以后用 `scripts/kit set` 改。
+
+只要求评估时不安装。用 `"$KIT/adopt" --assess <项目目录>` 定位 HEAD 的证据，结合指南只读分析。已接入项目可直接用 `gc` 做可维护性评估。
 
 需要的工具：`copier`（没有就请人运行 `uv tool install copier`，或经人同意后你来装）、`git`、`python3`；Python 项目要 `uv`；Trellis 模式要 `node`（`npx`）。
 
@@ -55,8 +57,8 @@ scripts/setup
 
 然后按生成的 `docs/agent-kit.md`「初始化验收」做能在本地做的几项：
 
-1. 项目已经有一条能用的用户路径（哪怕只是 `--help`）：写 `scripts/smoke`，从真实入口走一遍，并故意改坏一处确认 smoke 会失败。还没有任何功能：smoke 留到第一个功能做完，在报告里写明。
-2. 写 `docs/architecture.md`（Trellis 模式在 `.trellis/spec/project/architecture.md`）。只记录长期的模块职责、依赖、数据归属和契约。实现步骤留给任务设计，开关与部署写在 README。还没有代码时只写打算怎么分模块，标明是计划。
+1. 有可用入口时写 `scripts/smoke`，断言用户可见结果，在隔离样例中验证典型误改会失败。第一条有副作用的路径还要核对失败后的状态。空项目将 smoke 和效果评估留到首个功能，在报告中标明待验证。
+2. 写 `docs/architecture.md`（Trellis 模式在 `.trellis/spec/project/architecture.md`）。只记录长期的模块职责、依赖、数据归属和契约。实现步骤留给任务设计，开关与部署写在 README。还没有代码时只写打算怎么分模块，标明是计划。有明确边界后，按项目手册的「架构一致性」核对已有测试或 lint，用反例验证新检查。
 3. `scripts/doctor`；能做到的话 `scripts/doctor --strict && scripts/verify`。
 4. 填写第 6 节的项目接入报告。
 5. 提交：`git add -A && git commit -m "接入 agent-kit"`。
@@ -68,7 +70,7 @@ scripts/setup
 2. 运行 `$KIT/adopt <项目目录> [-d 键=值 ...]`。它会从当前分支新建 `agent-kit-adopt` 分支，生成骨架并提交，写好接入任务 `.agent-kit/ADOPT.md`。失败时项目不会有任何改动，按报错修好原因后重跑。
 3. **交给人看一眼，再开始接入任务。** 把 ADOPT.md 的「探测结果」和「待人决定」摘给人，问：有没有 agent 从代码里看不出来的禁区（按校验和发布的目录、有外部用户的接口、会碰真实设备或生产数据的命令）。人的回答写进「人补充的注意事项」并提交。无人值守运行时跳过这一步，在报告里写明没有经人确认。
 4. 先读项目规则。组合模式在派发前执行 `.agent-kit/ADOPT.md` 的「Trellis 角色分工」。在实际使用环境只读探查并展示客户端、可确认的模型、已有配置和派发能力，再询问规划、开发、检查、调研各用哪个 Code Agent 和模型。已有明确选择不重复问，无人值守保留现状。这里的检查与第 2 节的独立审核分开选择。
-5. 按 `.agent-kit/ADOPT.md` 的步骤完成接入，以它的「完成标准」为准。遇到冲突时向人确认。
+5. 按 `.agent-kit/ADOPT.md` 对照接入前提交评估原有检查，必要时补强。依据历史和反例判断是否需要重构，超出接入范围的工作分阶段安排，保留原有有效保障。按「完成标准」验收，遇到冲突时向人确认。
 
 ## 5. 不要做的事
 
@@ -88,4 +90,5 @@ scripts/setup
 - 是哪种情况，用了哪些参数（哪些是人给的，哪些是默认值）。
 - `scripts/doctor --strict` 和 `scripts/verify` 的结果（贴最后几行）。没有通过的，原因是什么。
 - smoke 走的是哪条路径，故意改坏时是哪一步拦下的；还没写 smoke 的话说明原因。
+- 用哪次典型改动评估了项目，哪些能力有效、哪些仍会漏检。给出优先建议、证据和复测方式。有结构性问题时，说明各阶段的验收、回退和退出条件。
 - 还要人做的事：「待人决定」里没解决的、平台设置、`doctor` 的警告。
