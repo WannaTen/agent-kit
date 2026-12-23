@@ -1,5 +1,10 @@
 # agent-kit 版本变化
 
+## v0.6.1
+
+- 升级时按[版本清单](migrations/README.md)和项目配置汇总迁移事项，覆盖 v0.4.0 起的升级路径。延续 v0.6.0 已有待办的原始范围和进度。预览列出实际策略变化，阻止自动降低审核强度、取消目标确认、缩减直推范围或扩大豁免。
+- 新增 `agent-kit align` 和 `scripts/kit align`，查看待办、记录处理决定或未验证项。通过全盘复核后显式结项。`status` 分别显示项目模板版本与最近对齐版本。仅移除待办不会推进对齐版本。见[迁移与验收](README.md#查看迁移事项和结项)。
+
 ## v0.6.0
 
 - 新增可选的[全局命令](README.md#安装可选的全局命令)。`agent-kit upgrade` 更新本机 CLI 和模板，`agent-kit update --diff` 预览项目升级，`agent-kit update` 按本机版本应用。`status --check` 查询上游，普通 `status` 查看本地版本、项目配置和对齐待办。

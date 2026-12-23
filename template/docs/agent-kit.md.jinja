@@ -187,6 +187,21 @@ scripts/doctor --strict && scripts/verify
 
 自动合并仍需评审。核对项目命令、权限、hooks、风险规则和 smoke 的实际效果。用 {{ pr }} 提交升级。
 
+### 迁移事项和验收记录
+
+升级预览按实际配置列出变更和适用事项。模板自动降低审核强度、取消目标确认、移除直推 CI 范围或增加审核及 CI 豁免时停止。先核实原约束与变化，获准变更策略时单独处理。显式改参仍会提示这些风险。
+
+跨版本升级时将 `.agent-kit/alignment.json` 和任务一并提交。用 `scripts/kit align` 查看自动操作、待确认项和可选能力。逐项处理后按实际 ID 和依据记录，已装全局工具也可用 `agent-kit align`。以下命令分别表示不同决定，用于说明格式。
+
+```sh
+scripts/kit align
+scripts/kit align done v0.5.0/review "已核对 strict 和空审核名单，见评审记录"
+scripts/kit align skip v0.5.1/docs "文档参与构建，保留全量检查"
+scripts/kit align unknown v0.5.0/owners "平台审批设置尚不可见"
+```
+
+所有待确认项都需处理。记录为 `unknown` 的事项在证据补齐前保持开放，可用同一 ID 更新决定。不采用可选能力无需逐项操作。完成下方全盘审核后，执行 `scripts/kit align complete "验收结果和证据位置"`，再归档或移除任务并提交记录。命令记录项目的判断，不替代验证。单独删除或归档任务不会推进对齐版本。证据只写可共享的摘要或引用，不写凭据。
+
 ### 升级后全盘审核
 
 项目跨版本更新会留下{% if use_trellis %}一个未启动的 Trellis 对齐任务，创建不兼容时回退到 `.agent-kit/UPDATE.md`{% else %}`.agent-kit/UPDATE.md`{% endif %}。随升级一起提交。用 `scripts/kit status` 找到待办。由用户选择时间，让 agent「执行 agent-kit 升级后的工作流对齐任务，先全面审核，再按授权实施并验证」。待办不阻塞开发或 CI。连续升级沿用同一个任务，保留进度，勿移除标记和模板范围行。

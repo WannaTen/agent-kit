@@ -65,6 +65,15 @@ _migrations:
   - command: >-
       if git diff --quiet --diff-filter=U; then python3 -I .agent-kit/ci.py --sync >/dev/null; fi
     when: "{{ _stage == 'after' }}"
+  # 只从本次选中的模板读取迁移规则。传入有限的选项，不把完整答案或命令传给清单。
+  - command:
+      - python3
+      - -I
+      - .agent-kit/alignment.py
+      - --plan
+      - "{{ _copier_conf.src_path }}/migrations/plan.py"
+      - "{{ dict(team_mode=team_mode, use_trellis=use_trellis, stack=stack, vcs=vcs, review_mode=review_mode) | tojson }}"
+    when: "{{ _stage == 'after' }}"
   # 放在目标模板里，旧项目用自身的升级入口也能得到待办。改参数和同版重跑不建任务。
   - command: >-
       if git diff --quiet --diff-filter=U; then python3 -I .agent-kit/alignment.py; fi

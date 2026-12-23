@@ -1,0 +1,20 @@
+[
+  {
+    "id": "ci",
+    "type": "auto",
+    "title": "同步文档 CI 过滤规则",
+    "check": "执行 scripts/kit ci --check。新名单默认空，原有条目保留。"
+  },
+  {
+    "id": "docs",
+    "type": "optional",
+    "when": {
+      "review_mode": [
+        "light",
+        "adaptive"
+      ]
+    },
+    "title": "评估纯文档提前过滤",
+    "check": "只有确认无需上报必需结果时才考虑 @native。分别复验文档、混合改动和高风险路径。"
+  }
+]

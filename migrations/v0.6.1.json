@@ -1,0 +1,8 @@
+[
+  {
+    "id": "alignment",
+    "type": "auto",
+    "title": "按版本汇总适用的迁移事项",
+    "check": "运行 scripts/kit align。缺少历史验收记录时保持未知，核验完成后再显式结项。"
+  }
+]

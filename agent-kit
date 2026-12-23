@@ -128,6 +128,12 @@ def parse_args():
     )
     status.add_argument("--check", action="store_true", help="同时查询上游稳定版本")
     status.add_argument("--customizations", action="store_true")
+    align = commands.add_parser(
+        "align",
+        help="查看迁移事项，记录决定或验收",
+        usage='agent-kit align [done|skip|unknown ID "依据" | complete "验收依据"]',
+    )
+    align.add_argument("actions", nargs="*", metavar="操作")
     commands.add_parser("doctor", help="运行当前项目自检").add_argument(
         "--strict", action="store_true"
     )
@@ -204,6 +210,10 @@ def project_command(args, current):
             cache=HOME,
         )
     installed = kit["version"](project)
+    if args.cmd == "align":
+        if TAG.fullmatch(installed) and number(installed) < (0, 6, 1):
+            sys.exit("项目尚不支持迁移清单，请先用 agent-kit update --dry-run 预览升级")
+        return subprocess.call(["scripts/kit", "align", *args.actions], cwd=project)
     if not TAG.fullmatch(installed):
         sys.exit(
             "项目使用开发版本，请从含该提交的模板仓库用 scripts/kit upgrade --source 指定升级路径"

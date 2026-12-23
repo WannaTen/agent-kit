@@ -1,0 +1,17 @@
+[
+  {
+    "id": "task",
+    "type": "auto",
+    "title": "创建或沿用一项工作流对齐待办",
+    "check": "用 scripts/kit status 复核待办位置、版本范围及此前进度。"
+  },
+  {
+    "id": "trellis",
+    "type": "confirm",
+    "when": {
+      "use_trellis": true
+    },
+    "title": "核对 Trellis 任务集成",
+    "check": "确认原活动任务未切换，核对 prd.md 和角色上下文，用 task.py validate 验证。回退到轻量待办时记录原因。"
+  }
+]

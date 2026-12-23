@@ -1,0 +1,23 @@
+[
+  {
+    "id": "review",
+    "type": "confirm",
+    "title": "确认交付策略",
+    "check": "核对原项目的独立审核和合并要求。需逐次审核时保留 strict，并检查 review-exempt 为空。"
+  },
+  {
+    "id": "baseline",
+    "type": "confirm",
+    "title": "核实项目质量基线",
+    "check": "从真实用户路径追到边界和测试。举一个能拦截的误改，保留证据或安排补强。"
+  },
+  {
+    "id": "owners",
+    "type": "confirm",
+    "when": {
+      "team_mode": true
+    },
+    "title": "核对规范负责人",
+    "check": "按实际平台核对 CODEOWNERS 和审批设置。本地运行 scripts/doctor --strict，平台不可见时记为未知。"
+  }
+]

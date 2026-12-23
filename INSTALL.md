@@ -20,7 +20,7 @@
 1. 先读 [README 的升级说明](README.md#参数和升级)和 [CHANGELOG](CHANGELOG.md)。核对项目版本、工作区和模板来源。本地工具可选，未安装时按 README 安装，或直接使用新版模板入口。不要在 v0.4.0 项目里调用旧脚本预览。
 2. 有全局命令时，`agent-kit status --check` 查询上游，`agent-kit upgrade` 更新本机工具。用户只要求升级本机时到此为止。更新项目先用 `agent-kit update --diff --ref <本机版本>` 核对项目定制、审核和 CI 策略，再用相同标签执行 `agent-kit update --ref <本机版本>`。
 3. 核对 `git status --short`、`git diff` 和新增文件，按项目要求运行 `scripts/doctor --strict`、`scripts/verify`。报告版本、验证结果和 `agent-kit status` 列出的工作流对齐待办。不要自动启动待办或切换当前任务。
-4. 用户发起对齐时，直接使用已有任务，按当前项目手册「升级后全盘审核」执行。先给出依据、缺口和优先级，再按授权落地。保留更适合项目的规则，验收后交接未完成事项并归档或清理待办。
+4. 用户发起对齐时，直接使用已有任务，按当前项目手册「升级后全盘审核」执行。运行 `scripts/kit align` 核对各版本事项，先列依据、缺口和优先级，再按授权落地。按实际证据记录决定，未知事项保持开放。验收后用 `scripts/kit align complete "验收结果和证据位置"` 记录对齐版本，归档或清理待办，并提交 `.agent-kit/alignment.json`。
 
 ## 2. 安装参数一次问完
 

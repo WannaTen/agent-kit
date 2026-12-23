@@ -67,6 +67,7 @@ python_app() { # 在生成的项目里放入示例 todo CLI
 
 echo "== 1. 生成：多人模式，Python"
 expect_ok "接入前只读探查按提交取证，不执行项目，也不把线索当结论" python3 "$kit/tests/assessment.py"
+expect_ok "迁移清单、版本范围和降级保护" python3 "$kit/tests/migrations.py"
 P=$work/team; expect_ok "copier 生成" gen "$P" -d project_name=todo -d stack=python -d use_trellis=false -d team_mode=true -d "owners=@alice @bob"
 enter_test_dir "$P"
 expect_ok "  交付策略、白名单和基线报告校验" python3 -B "$kit/tests/delivery.py" "$P"

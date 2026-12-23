@@ -10,6 +10,7 @@ src="$work/releases"
 cli="$AGENT_KIT_HOME/agent-kit"
 answers=.agent-kit/copier-answers.yml
 task=.agent-kit/UPDATE.md
+state=.agent-kit/alignment.json
 
 reject() {
   local pattern=$1; shift
@@ -53,20 +54,54 @@ project fresh --vcs-ref v7.9.0
 test ! -e "$task"
 "$cli" set review_mode=strict
 test ! -e "$task"
+test ! -e "$state"
 save strict
+"$cli" set review_mode=light --dry-run >"$work/weaker"
+grep -q '审核策略 strict → light' "$work/weaker"
+grep -q '可能降低保障' "$work/weaker"
 "$cli" update
 clean
 project legacy --vcs-ref v0.4.0
+reject '项目尚不支持迁移清单' "$cli" align
 "$cli" status >"$work/status"
 grep -q 'v0.4.0' "$work/status"
 "$cli" update --dry-run >"$work/old"
 grep -q '严格审核' "$work/old"
+grep -q 'v0.5.0/review' "$work/old"
+grep -q 'v0.5.1/ci' "$work/old"
+if grep -Eq 'v0.5.0/owners|v0.5.1/docs|v0.6.0/trellis' "$work/old"; then exit 1; fi
 clean
 "$cli" update
 grep -qx 'review_mode: strict' "$answers"
 grep -q 'v0.4.0' "$task"
 "$cli" doctor --strict
+reject '未确认' "$cli" align complete '尚无证据'
+reject '未知迁移' scripts/kit align done no-such-id '不应写入'
+reject '提供决定' scripts/kit align done v0.5.0/review '  '
+scripts/kit align done v0.5.0/review '已确认仍是 strict'
+"$cli" align unknown v0.5.0/baseline '尚待抽查反例'
+save decisions
+git rm -q "$task"
+save removed
+"$cli" status >"$work/removed"
+grep -q '迁移尚未结项' "$work/removed"
 echo '  ✓ 旧入口不参与升级，保留旧审核策略，新装、改参、同版本不留任务'
+
+# v0.6.0 的待办可能来自更早的版本，升级后按最早未结项的起点汇总。
+project open --vcs-ref v0.5.0 -d use_trellis=false
+scripts/kit upgrade --ref v0.6.0
+test ! -e "$state"
+echo '先前的结论' >>"$task"
+save legacy-task
+"$cli" update
+grep -q '先前的结论' "$task"
+grep -q 'scripts/kit align' "$task"
+"$cli" align >"$work/details"
+grep -q 'v0.5.0.*v7.9.0' "$work/details"
+grep -q '可选.*v0.5.1/docs' "$work/details"
+if grep -q 'v0.5.0/review' "$work/details"; then exit 1; fi
+"$cli" align complete '已核对原工作流，保留全量 CI'
+echo '  ✓ 旧待办补齐中间版本，未启用的可选能力不阻止结项'
 
 project light --vcs-ref v0.5.1 -d review_mode=light
 git -C "$AGENT_KIT_HOME" tag -d v0.5.1
@@ -157,17 +192,34 @@ test "$(find .trellis/tasks -name '*-align-agent-kit*' | wc -l)" -eq 1
 grep -q 'v0.5.1.*v7.10.0' "$dir/prd.md"
 grep -q '用户的决定' "$dir/prd.md"
 git diff --exit-code HEAD -- "$dir/task.json" "$dir/check.jsonl" "$dir/implement.jsonl"
+"$cli" align done v0.6.0/trellis 'task.py validate 通过，活动任务未变化'
+"$cli" align complete '原生校验和自检通过，见任务进度'
 save update
 mkdir -p .trellis/tasks/archive/2026-01
 git mv "$dir" .trellis/tasks/archive/2026-01/
 save archive
 "$cli" status >"$work/status"
+grep -q '上次完成工作流对齐 v7.10.0' "$work/status"
 if grep -q '工作流对齐待办' "$work/status"; then exit 1; fi
+cd "$work/legacy"
+"$cli" update
+grep -q 'v0.4.0.*v7.10.0' "$task"
+scripts/kit align >"$work/carried"
+grep -q '已确认仍是 strict' "$work/carried"
+grep -q '尚待抽查反例' "$work/carried"
+reject '未验证' "$cli" align complete '不能跳过未验证项'
+"$cli" align skip v0.5.0/baseline '空示例仓库，未包含业务代码'
+"$cli" align complete '人工确认，已注明基线例外'
+"$cli" align >"$work/finished"
+grep -q '已确认仍是 strict' "$work/finished"
+grep -q '空示例仓库' "$work/finished"
+echo '  ✓ 迁移条件筛选、提前移除、未知保留、决定依据、显式验收'
 cd "$work/light"
 "$cli" update
 grep -q 'v0.5.1.*v7.10.0' "$task"
 grep -q '已核对架构' "$task"
 scripts/verify
+scripts/kit align complete '项目复验通过'
 save update
 git rm -q "$task"
 save done
@@ -193,6 +245,19 @@ test ! -f "$work/unexpected-hook"
 cd "$work/light"
 "$cli" update
 grep -q 'v7.10.0.*v7.10.1' "$task"
+# 故意让目标模板降低审核强度。不能把用户未选择的变化写进项目。
+sed -i 's/{{ review_mode | tojson }}/"light"/' "$src/template/.agent-kit/branches.json.jinja"
+git -C "$src" add template/.agent-kit/branches.json.jinja
+release v7.11.0
+"$cli" upgrade
+cd "$work/fresh"
+reject '可能降低保障' "$cli" update --dry-run
+grep -q 'strict → light' "$work/rejection"
+reject '可能降低保障' "$cli" update
+clean
+test ! -e "$state"
+test ! -e "$task"
+echo '  ✓ 模板自动降低审核强度时，预览和应用均拒绝，项目无写入'
 git -C "$src" tag -f v0.5.1
 reject "git 执行失败" "$cli" upgrade
 test "$(git -C "$AGENT_KIT_HOME" rev-parse v0.5.1)" = "$(git -C "$kit" rev-parse v0.5.1)"
