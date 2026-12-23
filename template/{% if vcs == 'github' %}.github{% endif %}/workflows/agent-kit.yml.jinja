@@ -1,9 +1,10 @@
-# 唯一的最终判定。本地 scripts/verify 和这里跑的是同一个入口。
-# 分支保护里把 verify 和 risk 设为必需检查。
+# 全量检查沿用本地 scripts/verify。verify 和 risk 设为必需时保留两个检查。
 name: agent-kit
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+    # BEGIN agent-kit ci-exempt
+    # END agent-kit ci-exempt
   push:
     branches: {{ (protected_branches.split() or [default_branch]) | tojson }}
   merge_group:   # 开启合并队列后，在"主干 + 排在前面的 PR + 本 PR"的组合上重跑
@@ -19,23 +20,37 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: 判断纯文档改动
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+{% raw %}          base: ${{ github.event.pull_request.base.sha }}
+          source_sha: ${{ github.event.pull_request.head.sha }}{% endraw %}
+        run: |
+          {% filter indent(10) %}{% include 'template/_partials/docs-ci.sh.jinja' %}{% endfilter %}
 {%- if stack == "python" and (not install_cmd or install_cmd.startswith("uv ")) %}
       - uses: astral-sh/setup-uv@v6
+        if: steps.scope.outputs.docs != 'true'
 {%- elif stack == "python" %}
       - uses: actions/setup-python@v5
+        if: steps.scope.outputs.docs != 'true'
         with:
           python-version: "3.x"   # 项目固定了 Python 版本的话，改成那个版本
 {%- if install_cmd.startswith("poetry ") or install_cmd.startswith("pdm ") %}
       - run: python3 -m pip install {{ install_cmd.split()[0] }}
+        if: steps.scope.outputs.docs != 'true'
 {%- endif %}
 {%- elif stack == "node" %}
 {%- set pm = install_cmd.split()[0] if install_cmd.strip() else "npm" %}
 {%- if pm == "pnpm" %}
       - uses: pnpm/action-setup@v4
+        if: steps.scope.outputs.docs != 'true'
 {%- elif pm == "bun" %}
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.docs != 'true'
 {%- endif %}
       - uses: actions/setup-node@v4
+        if: steps.scope.outputs.docs != 'true'
         with:
           node-version: 22
 {%- if pm in ("npm", "pnpm", "yarn") and install_cmd != "npm install" %}
@@ -45,7 +60,9 @@ jobs:
       # TODO: 安装语言环境
 {%- endif %}
       - run: scripts/setup
+        if: steps.scope.outputs.docs != 'true'
       - run: scripts/verify
+        if: steps.scope.outputs.docs != 'true'
 
   risk:
     # 用基线分支上的 scripts/risk 和规则文件来评判 PR，PR 改不了评判它自己的规则。

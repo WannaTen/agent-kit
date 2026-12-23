@@ -94,10 +94,11 @@ def show_rules():
     entries = [line for line in RISK_RULES.read_text(encoding="utf-8").splitlines()
                if line.partition("#")[0].strip()]
     print("\n".join(entries) or "未添加项目风险路径")
-    exemptions = Path(".agent-kit/review-exempt")
-    if exemptions.is_file():
-        print("独立审核白名单 ·", exemptions)
-        print(exemptions.read_text(encoding="utf-8").rstrip())
+    for title, name in [("独立审核白名单", "review-exempt"), ("CI 白名单", "ci-exempt")]:
+        exemptions = Path(".agent-kit") / name
+        if exemptions.is_file():
+            print(f"{title} ·", exemptions)
+            print(exemptions.read_text(encoding="utf-8").rstrip())
     trellis = Path(".agent-kit/AGENTS.kit.md").is_file()
     kb = Path(".trellis/spec/project") if trellis else Path("docs")
     sources = [Path("AGENTS.md"), Path(".agent-kit/planning.md"), kb / "architecture.md", kb / "code-standards.md"]
@@ -249,6 +250,10 @@ def main():
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("show", help="查看参数")
     commands.add_parser("rules", help="查看项目专属规则、风险路径和专项规范位置")
+    ci = commands.add_parser("ci", allow_abbrev=False, help="同步 CI 白名单生成的过滤规则")
+    action = ci.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="只检查生成区域是否同步")
+    action.add_argument("--plan", metavar="BASE", help="用目标提交的白名单预判 HEAD 的普通 PR/MR 验证范围")
     commands.add_parser("status", allow_abbrev=False, help="本地自检").add_argument("--customizations", action="store_true")
     target = commands.add_parser("target", help="查看或记录当前任务的合并目标", allow_abbrev=False)
     mode = target.add_mutually_exclusive_group()
@@ -280,6 +285,9 @@ def main():
         print(branch_target(opts.branch, new=opts.new, base=opts.base, clear=opts.clear))
     elif opts.cmd == "rules":
         show_rules()
+    elif opts.cmd == "ci":
+        args = ["--plan", opts.plan] if opts.plan is not None else ["--check" if opts.check else "--sync"]
+        return subprocess.call([sys.executable, "-I", ".agent-kit/ci.py", *args])
     elif opts.cmd == "show":
         for line in ANSWERS.read_text().splitlines():
             if not line.startswith(("#", "_")):

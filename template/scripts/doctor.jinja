@@ -108,6 +108,9 @@ if [data.get(k) for k in ("review_mode", "default", "require_target", "push")] !
 PYPOLICY
 git check-ignore -q .agent-kit/review-exempt && fail "独立审核白名单被 git 忽略"
 python3 -I scripts/review.py --lint-exempt .agent-kit/review-exempt || fail "独立审核白名单缺失或无效"
+git check-ignore -q .agent-kit/ci-exempt && fail "CI 白名单被 git 忽略"
+python3 -I .agent-kit/ci.py --check || fail "CI 白名单或平台过滤规则无效"
+grep -Fq 'python3 -I - --plan "$base" --head "$source_sha"' {{ ci_file }} || fail "CI 缺少目标分支的文档判定"
 git check-ignore -q .agent-kit/risk-paths.local && fail "项目规则被 git 忽略，请加入版本控制"
 for f in .agent-kit/risk-paths .agent-kit/risk-paths.local; do
   [ -f "$f" ] || { fail "缺少 $f"; continue; }
@@ -145,7 +148,7 @@ done
 
 # 5c. copier update 留下的冲突标记：脚本里有它就跑不起来，文档里有它 agent 会读到两份互相矛盾的规则
 conflicted=""
-for f in $kit_scripts "$rules" AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/review-exempt .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/copier-answers.yml docs/agent-kit-setup.md {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
+for f in $kit_scripts "$rules" AGENTS.md CLAUDE.md {{ kb }}/*.md docs/agent-kit.md .agent-kit/review-exempt .agent-kit/ci-exempt .agent-kit/ci.py .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/copier-answers.yml docs/agent-kit-setup.md {{ ci_file }} .agents/skills/*/SKILL.md .claude/settings.json .factory/settings.json; do
   [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f" && conflicted="$conflicted $f"
 done
 [ -z "$conflicted" ] || fail "有未解决的合并冲突（copier update 留下的 <<<<<<< 标记）：${conflicted# }。改参数要用 scripts/kit set，见 docs/agent-kit.md「改命令和其他参数」"

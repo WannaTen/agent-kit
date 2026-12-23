@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全量验证：宣布完成前、开 {{ pr }} 前跑；CI 也只跑这一个入口。
+# 全量验证：宣布完成前、开 {{ pr }} 前跑。纯文档 CI 的分流由平台配置决定。
 # 本地和 CI 用同一个命令，结果才可比。
 # 命令来自 .agent-kit/copier-answers.yml（lint_cmd、build_cmd、test_cmd）。要换命令用 scripts/kit set（见 docs/agent-kit.md「改命令和其他参数」），不要只改这里或手改答案文件。
 set -euo pipefail

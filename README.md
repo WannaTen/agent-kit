@@ -109,11 +109,42 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 
 ADOPT.md 是一次性的。接入任务的最后一步把其中长期有效的内容落到长期位置：项目约束进 `.agent-kit/project-rules.md`，启动方式等事实留在 README 或 `AGENTS.md` 末尾，能机械检查的写成检查，高风险目录进 `.agent-kit/risk-paths.local`，命令改动用 `scripts/kit set 键=值` 写进答案文件（手改答案文件不会生效，只改脚本则以后会冲突，见生成项目的 `docs/agent-kit.md`「改命令和其他参数」）。
 
+### 纯文档分流
+
+接入项目的 `.agent-kit/ci-exempt` 独立于审核白名单，默认空。先查原有 CI、打包和发布流程，排除被构建、示例测试、提示词或文档站点使用的文件。确认安全后，按行写入仓库相对路径，只支持普通 Markdown 文件和以 / 结尾的目录。例如一个不把 README 打进包的项目可以写入以下内容。
+
+```text
+README.md
+docs/user-guide/
+```
+
+| 配置 | 普通 PR/MR 全部命中低风险文档时 |
+|---|---|
+| 空名单 | 保持全量 |
+| 只列路径 | 保留检查结果，运行严格自检、冲突标记检查、风险和审核作业，跳过安装依赖、构建、测试与 smoke |
+| 路径加一行 `@native` | 项目确认无需整套检查时，提前过滤已同步的文件。GitHub 不启动该 PR 工作流，GitLab 不调度这三个 MR 作业 |
+
+在接入项目根目录执行以下命令。同步只更新 agent-kit 管理的 CI 生成区，其他工作流仍按原有规则运行。
+
+```sh
+scripts/kit ci                    # 生成并核对 git diff，名单和 CI 一起提交
+scripts/kit ci --check            # 只读检查同步状态，doctor 也会执行
+scripts/kit ci --plan origin/main # 按实际合并目标预判当前 HEAD
+```
+
+预判输出 `native` 表示命中已同步的提前过滤规则，`docs` 表示作业内轻量验证，`full` 表示全量。不读取工作区未提交的改动，也不查询平台设置。
+
+**提前过滤需明确启用**。GitHub 若要求 verify 或 risk 成功，跳过工作流会让合并等待。GitLab 需支持 `rules:changes:regexp`（19.2 起），且项目允许没有相应作业。启用「流水线必须成功」、使用严格审核或无法确认时，保留检查结果。无需为此调整分支保护。详见 [GitHub 过滤行为](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs) 和 [GitLab 规则](https://docs.gitlab.com/ci/yaml/#ruleschangesregexp)。
+
+平台只能看路径，无法识别同名文件的内容、权限或类型变化。同步时将目录展开为 Git 索引内符合条件的具体文件，避免整个目录被放行。新增文档先走作业内判定，再次同步后可提前过滤。平台规则无法表达时保留作业。风险规则、名单或生成区变更后重新同步。清空名单并同步即可恢复全量。
+
+作业内按目标分支的名单和风险规则检查整批差异，包含删除和改名两端。混合代码、规范、规则变动或判断失败时执行全量。分支推送、合并队列、GitLab 合并结果流水线和本地验证保持原范围。
+
 ### GitLab
 
 生成时选 `vcs=gitlab`（默认 `github`；adopt 自动判断），PR 相关的说法都换成 MR，skills 用 `glab`：
 
-- `.gitlab/agent-kit.gitlab-ci.yml`：`agent-kit-verify`（MR 和配置范围内的分支推送时跑 `scripts/setup` + `scripts/verify`）和 `agent-kit-risk`（只在 MR 上跑，用**目标分支上的** `scripts/risk` 和规则判断，`CI_MERGE_REQUEST_LABELS` 里有 `allow-test-weakening` 才放行测试削弱）。镜像和 runner tags 来自答案文件的 `ci_image`、`ci_tags`。
+- `.gitlab/agent-kit.gitlab-ci.yml` 的 `agent-kit-verify` 默认在 MR 和配置范围内的分支推送时跑 `scripts/setup` 与 `scripts/verify`。MR 还会用目标分支的脚本和规则检查风险与审核报告。只有 `CI_MERGE_REQUEST_LABELS` 里有 `allow-test-weakening` 才放行测试削弱。纯文档可按上节分流。镜像和 runner tags 来自答案文件的 `ci_image`、`ci_tags`。
 - 根 `.gitlab-ci.yml` 归项目所有：新项目生成一份只有 `stages: [test]` 和 include 的；已有项目只追加 `include: - local: .gitlab/agent-kit.gitlab-ci.yml`（已有 include 列表就插一项）。作业在 `test` 阶段，根文件的 `stages` 里没有 `test` 时 adopt 不改，写进待人决定。`scripts/doctor` 检查根文件有没有 include（`--strict` 下缺了算失败）。
 - `.gitlab/CODEOWNERS`、`.gitlab/merge_request_templates/Default.md`、`.gitlab/issue_templates/task.md`。GitLab 只用第一个找到的 CODEOWNERS（根目录 → `docs/` → `.gitlab/`），doctor 检查的是生效的那一份。
 - 要在 GitLab 上手动打开的设置（保护分支、「流水线必须成功」、`allow-test-weakening` 标签、代码所有者批准）列在生成项目的 `docs/agent-kit.md`。代码所有者批准是付费版功能，没有时 CODEOWNERS 只用来标明负责人。
@@ -211,7 +242,7 @@ scripts/doctor --strict && scripts/verify
 |---|---|---|
 | 入口 | `AGENTS.md`，`CLAUDE.md`（`@AGENTS.md`） | 所有 agent 共用的目录，≤100 行 |
 | 知识 | `docs/architecture.md`、`docs/code-standards.md`、`docs/decisions/`、`LESSONS.md` | 写进仓库的才算数 |
-| 判定 | `scripts/check`、`verify`、`smoke`、`risk`、`doctor` | 本地和 CI 同一个入口 |
+| 判定 | `scripts/check`、`verify`、`smoke`、`risk`、`doctor` | 本地和 CI 共用全量验证入口，普通 PR/MR 可单独配置文档分流 |
 | 参数和升级 | `scripts/kit`（`rules`、`status`、`target`、`show`、`set`、`upgrade`） | 改命令、主干分支等参数，升级 agent-kit，不用记 `copier update` 的参数 |
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 启用后在推送前检查工作区（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
 | 最终判定 | `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`（根 `.gitlab-ci.yml` include 它） | `verify` + `risk`（用基线分支的规则评判 PR / MR） |

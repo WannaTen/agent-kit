@@ -38,9 +38,10 @@ Trellis 的流程到本地提交和 `finish-work` 为止，ship 接着把它送�
    glab mr create --target-branch "$target" --title "<标题>" --description-file /tmp/mr.md --push=false --yes
    ```
    MR 已经存在、只改描述：`glab mr update <号> --description-file /tmp/mr.md`。没有 `glab` 时在网页上带完整描述建 MR。更新描述后重新启动 MR 流水线。
-7. **等 CI**：`glab mr view <号> -F json` 看 `head_pipeline.status`，或在 MR 页面看流水线。`agent-kit-verify`、`agent-kit-risk`、`agent-kit-review` 和项目自己的作业都要绿。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
+7. 用 `glab mr view <号> -F json` 看 `head_pipeline.status`，或在 MR 页面核对当前提交的 agent-kit 检查和项目作业。CI 失败要修复或提供目标分支已有失败的证据并报告。
 {%- else %}
 6. **开 PR**（已有 PR 用 `gh pr edit --body-file "$description_file"` 同步报告）：`gh pr create --base "$target" --body-file "$description_file"`，描述按 `{{ pr_template }}` 填写，包括 verify 的证据和 `scripts/risk` 的输出。{% if team_mode %}关联认领的 issue（`Closes #号`）。{% endif %}
 7. **等 CI**：`gh pr checks --watch`。CI 红了就修，不要说"跟我的改动无关"，除非你确认目标分支最新版本上也是红的，并且已经报告。
 {%- endif %}
+   如果 agent-kit 检查缺失，运行 `scripts/kit ci --plan "origin/$target"`，按 `docs/agent-kit.md` 的「纯文档分流」核对 `native` 预判、实际过滤规则、整批路径和平台要求。确认预期跳过时单列说明，不把未运行写成通过。无法确认时停止合并并报告。
 8. **评审意见**：同样按第 5 步逐条核实并说明处置依据，修改后重新验证，按策略复审。评审和修复最多来回 3 轮，还没收敛就交给人。

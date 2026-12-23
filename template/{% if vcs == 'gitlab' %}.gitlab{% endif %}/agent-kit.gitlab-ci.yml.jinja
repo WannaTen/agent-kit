@@ -20,21 +20,38 @@
   stage: test
   variables:
     GIT_DEPTH: "0"   # risk 要找 merge-base，需要完整历史
-{%- if stack == "node" and install_cmd.split()[0:1] in (["pnpm"], ["yarn"]) %}
-  before_script:
-    - corepack enable
-{%- endif %}
 
 agent-kit-verify:
   extends: .agent-kit
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - &agent-kit-combined
+      if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_EVENT_TYPE != "detached"'
+    - &agent-kit-request
+      if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      # BEGIN agent-kit ci-exempt
+      # END agent-kit ci-exempt
 {%- for branch in protected_branches.split() %}
     - if: '$CI_COMMIT_BRANCH =~ /^{{ branch | replace(".", "\\.") | replace("/", "\\/") | replace("*", "[^\\/]*") }}$/'
 {%- else %}
     - if: {{ ('$CI_COMMIT_BRANCH == ' ~ (default_branch | tojson)) | tojson }}
 {%- endfor %}
   script:
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = merge_request_event ] && [ "${CI_MERGE_REQUEST_EVENT_TYPE:-}" = detached ] &&
+         [ "${CI_MERGE_REQUEST_PROJECT_ID:-}" = "$CI_PROJECT_ID" ] &&
+         [ -f .agent-kit/ci-exempt ] && [ ! -L .agent-kit/ci-exempt ] &&
+         grep -q '^[[:space:]]*[^#[:space:]]' .agent-kit/ci-exempt; then
+        base=""
+        target="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+        source_sha="$CI_COMMIT_SHA"
+        if git fetch -q origin "+refs/heads/$target:refs/remotes/origin/$target"; then
+          base="refs/remotes/origin/$target"
+        fi
+        {% filter indent(8) %}{% include 'template/_partials/docs-ci.sh.jinja' %}{% endfilter %}
+      fi
+{%- if stack == "node" and install_cmd.split()[0:1] in (["pnpm"], ["yarn"]) %}
+    - corepack enable
+{%- endif %}
     - scripts/setup
     - scripts/verify
 
@@ -43,7 +60,8 @@ agent-kit-risk:
   # CI_MERGE_REQUEST_LABELS 在流水线创建时取值：加标签后要新建流水线，重试旧作业看不到新标签。
   extends: .agent-kit
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - *agent-kit-combined
+    - *agent-kit-request
   script:
     - |
       target="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
@@ -69,7 +87,8 @@ agent-kit-risk:
 agent-kit-review:
   extends: .agent-kit
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - *agent-kit-combined
+    - *agent-kit-request
   script:
     - |
       head="${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"

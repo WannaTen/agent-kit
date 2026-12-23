@@ -72,7 +72,15 @@ grep -q '.agent-kit/risk-paths' "$work/status"
 echo '  ✓ v0.4.0 换源预览、升级保留定制和命令'
 
 echo "docs/examples/" >> .agent-kit/review-exempt
+echo '用户文档' > docs/guide.md
+echo 'docs/guide.md' >> .agent-kit/ci-exempt
+echo '@native' >> .agent-kit/ci-exempt
 echo 'high src/other/*' >> .agent-kit/risk-paths.local
+git add docs/guide.md
+scripts/kit ci
+grep -Fq 'regexp:' .gitlab/agent-kit.gitlab-ci.yml
+scripts/kit rules > "$work/rules"
+grep -Fq 'CI 白名单' "$work/rules"
 echo '实际接入记录' >> docs/agent-kit-setup.md
 save report
 scripts/kit set review_mode=strict default_branch=main 'protected_branches=main dev_* release/*' --dry-run
@@ -81,6 +89,10 @@ scripts/kit set review_mode=strict default_branch=main 'protected_branches=main 
 grep -q 实际接入记录 docs/agent-kit-setup.md
 grep -q src/other .agent-kit/risk-paths.local
 grep -Fxq docs/examples/ .agent-kit/review-exempt
+grep -Fxq docs/guide.md .agent-kit/ci-exempt
+grep -Fxq @native .agent-kit/ci-exempt
+if grep -q 'regexp:' .gitlab/agent-kit.gitlab-ci.yml; then fail '严格模式仍在跳过 MR'; fi
+scripts/kit ci --check
 grep -q strict .agent-kit/branches.json
 grep -Fq 'dev_[^\/]*' .gitlab/agent-kit.gitlab-ci.yml
 grep -Fq 'release\/[^\/]*' .gitlab/agent-kit.gitlab-ci.yml
@@ -117,7 +129,7 @@ grep -q '高风险路径：src/ledger/y' "$work/risk"
 echo '  ✓ 分支轮换、upstream、跨任务隔离、显式基线和新旧规则'
 
 scripts/doctor --strict
-for file in scripts/kit .agents/skills/ship/SKILL.md .agent-kit/risk-paths .agent-kit/risk-paths.local .gitlab/agent-kit.gitlab-ci.yml; do
+for file in scripts/kit .agents/skills/ship/SKILL.md .agent-kit/risk-paths .agent-kit/risk-paths.local .agent-kit/ci-exempt .agent-kit/ci.py .gitlab/agent-kit.gitlab-ci.yml; do
   mv "$file" "$work/backup"
   reject '项失败' scripts/doctor --strict
   mv "$work/backup" "$file"

@@ -1,0 +1,9 @@
+# 普通 PR/MR 的文档 CI 白名单。默认空，与 review-exempt 独立。
+# 每行一个仓库相对路径。目录以 / 结尾，只匹配普通 Markdown 文档。
+# README.md
+# docs/user-guide/
+# .trellis/workspace/
+#
+# 默认保留必需检查。仅在确认允许整条跳过后启用下一行（GitLab 还需 19.2+）。
+# @native
+# 改完运行 scripts/kit ci，核对平台规则。详见 docs/agent-kit.md。

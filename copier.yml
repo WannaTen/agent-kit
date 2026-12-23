@@ -24,6 +24,7 @@ _skip_if_exists:
   - ".agent-kit/project-rules.md"
   - ".agent-kit/risk-paths.local"
   - ".agent-kit/review-exempt"
+  - ".agent-kit/ci-exempt"
   - ".agent-kit/.gitignore"
   - "docs/agent-kit-setup.md"
   - ".github/CODEOWNERS"
@@ -57,6 +58,13 @@ _tasks:
   # 把 agent-kit 的规则块、hooks、skills 合进 Trellis 生成的文件；copier update 后也会重跑
   - command: "python3 scripts/sync-agent-config"
     when: "{{ use_trellis }}"
+  - command: "python3 -I .agent-kit/ci.py --sync >/dev/null"
+    when: "{{ _copier_operation == 'copy' }}"
+# update 会在 _tasks 后合并项目定制。要等三方合并结束再生成，避免恢复过期过滤规则。
+_migrations:
+  - command: >-
+      if git diff --quiet --diff-filter=U; then python3 -I .agent-kit/ci.py --sync >/dev/null; fi
+    when: "{{ _stage == 'after' }}"
 
 project_name:
   type: str

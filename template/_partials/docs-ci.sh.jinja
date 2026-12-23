@@ -1,0 +1,15 @@
+# 只有目标版本能启用轻量验证。首次接入、旧版、取不到完整差异均执行全量。
+if [ -n "$base" ] && [ -n "$source_sha" ] &&
+   git grep -q '^[[:space:]]*[^#[:space:]]' "$base" -- .agent-kit/ci-exempt 2>/dev/null &&
+   git cat-file -e "$base:.agent-kit/ci.py" 2>/dev/null &&
+   mode=$(git show "$base:.agent-kit/ci.py" | python3 -I - --plan "$base" --head "$source_sha") &&
+   { [ "$mode" = docs ] || [ "$mode" = native ]; }; then
+  echo "仅白名单文档，检查项目配置和冲突标记"
+  scripts/doctor --strict || exit 1
+  git -c core.whitespace=-trailing-space,-space-before-tab diff --check "$base...$source_sha" -- || exit 1
+{%- if vcs == "github" %}
+  echo "docs=true" >> "$GITHUB_OUTPUT"
+{%- else %}
+  exit 0
+{%- endif %}
+fi

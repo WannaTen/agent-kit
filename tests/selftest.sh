@@ -80,6 +80,7 @@ expect_out "  指出 smoke 没写" "smoke 还没写"
 echo "== 2. 完成初始化后全量验证通过"
 python_app "$P"
 expect_ok "scripts/verify 通过" scripts/verify
+expect_ok "GitHub 原生过滤、轻量验证、全量回退和撤销" uv run -q --no-project --with pyyaml python -B "$kit/tests/ci_scope.py" "$P"
 
 echo "== 3. 故意改坏：单测仍绿，smoke 要拦下"
 sed -i 's/save(args.db, items)/save(args.db, [])/' src/todo/__init__.py
@@ -771,12 +772,18 @@ grep -qx 'make test' scripts/verify && grep -qx 'python3 -m unittest discover -s
 enter_test_dir "$kit"
 
 J=$work/existing-pnpm; mkdir -p "$J" && enter_test_dir "$J" && git init -q -b main
+mkdir -p .agent-kit
+printf 'README.md\n@native\n' >.agent-kit/ci-exempt
+printf '项目简介\n' >README.md
 printf '{"name":"web","scripts":{"lint":"eslint .","typecheck":"tsc --noEmit","build":"vite build","test":"vitest run"}}\n' > package.json
 mkdir 模块
 touch 模块/boundaries.test.ts .dependency-cruiser.cjs
 echo "lockfileVersion: '9.0'" > pnpm-lock.yaml
 git add -A; git commit -qm "已有项目"
 expect_ok "  pnpm 项目：adopt 完成" "$kit/adopt" "$J" --ref HEAD -d use_trellis=false
+grep -qxF 'README.md' .agent-kit/ci-exempt && grep -q 'paths-ignore:' .github/workflows/agent-kit.yml \
+  && grep -q '评估纯文档 CI' .agent-kit/ADOPT.md && ! grep -qx 'README.md' .agent-kit/review-exempt \
+  && ok "  保留 CI 名单、同步原生过滤并指导接入评估，不改独立审核名单" || bad "  接入未正确处理 CI 白名单"
 grep -q '架构规范与检查候选.*执行情况待核实.*\.dependency-cruiser.cjs.*模块/boundaries.test.ts' .agent-kit/ADOPT.md \
   && ok "  依赖规则和边界测试仅列为候选" || bad "  缺失 Node 架构检查候选"
 grep -qx 'pnpm install --frozen-lockfile' scripts/setup && grep -qx 'pnpm run lint' scripts/check && grep -qx 'pnpm run typecheck' scripts/check \
@@ -801,7 +808,8 @@ for filename in (".gitlab-ci.yml", ".gitlab/agent-kit.gitlab-ci.yml"):
 root = yaml.safe_load(open(".gitlab-ci.yml")); jobs = yaml.safe_load(open(".gitlab/agent-kit.gitlab-ci.yml"))
 assert {"local": ".gitlab/agent-kit.gitlab-ci.yml"} in root["include"] and "test" in root["stages"]
 assert jobs[".agent-kit"]["tags"] == ["agent_ci", "docker"] and jobs[".agent-kit"]["stage"] == "test"
-assert jobs["agent-kit-verify"]["script"] == ["scripts/setup", "scripts/verify"]
+verify = jobs["agent-kit-verify"]["script"]
+assert verify[-2:] == ["scripts/setup", "scripts/verify"] and "scripts/doctor --strict" in verify[0]
 assert "merge_request_event" in str(jobs["agent-kit-risk"]["rules"])
 PY
 grep -q '/.gitlab-ci.yml @alice' .gitlab/CODEOWNERS && grep -q '^high .gitlab-ci.yml' .agent-kit/risk-paths && ok "  CODEOWNERS 和风险规则覆盖 .gitlab/、.gitlab-ci.yml" || bad "  CODEOWNERS 或风险规则不对"
@@ -809,6 +817,7 @@ grep -q 'merge_request_templates/Default.md' AGENTS.md && grep -q 'glab mr creat
   && ok "  AGENTS.md 指向 MR 模板，skills 用 glab" || bad "  AGENTS.md 或 skills 还在用 GitHub"
 python_app "$L"
 expect_ok "  scripts/verify 通过" scripts/verify
+expect_ok "  GitLab 原生过滤、轻量验证、全量回退和撤销" uv run -q --no-project --with pyyaml python -B "$kit/tests/ci_scope.py" "$L"
 cp .gitlab-ci.yml "$work/root-ci.bak"; sed -i '/agent-kit.gitlab-ci.yml/d' .gitlab-ci.yml
 expect_ok "  根文件没 include agent-kit 的作业：普通 doctor 只警告" scripts/doctor
 expect_fail "  根文件没 include agent-kit 的作业：doctor --strict 失败" scripts/doctor --strict

@@ -13,6 +13,7 @@
 - [ ] 用 Droid 的话：确认 Trellis 配了 Droid（`.factory/` 存在{% if use_trellis %}，没有就 `trellis init --droid`，再 `scripts/setup`{% endif %}），在 Droid 里 `/hooks` 的 Effective 页能看到 agent-kit 的 Stop hook
 - [ ] 用 `scripts/kit rules` 核对项目禁区、专项规范链接和风险路径
 - [ ] `.agent-kit/risk-paths.local` 按本项目调整了高风险路径
+- [ ] 核对原有 CI 和[纯文档分流](#纯文档分流)，不确定时保留全量检查
 - [ ] 填写并提交 `docs/agent-kit-setup.md`，注明改动、收益、实际验证结果和待办，删除「（待填写）」
 {%- if vcs == "gitlab" %}
 - [ ] 根目录 `.gitlab-ci.yml` 里有 `include: - local: {{ ci_file }}`，定义了 `stages` 的话包含 `test`；`agent-kit-verify`、`agent-kit-risk` 能被项目的 runner 接走（镜像 `{{ ci_image }}`{% if ci_tags %}，tags `{{ ci_tags }}`{% endif %}，不对就用 `scripts/kit set ci_image=… ci_tags=…` 改）
@@ -108,6 +109,28 @@ docs/examples/
 所有模式保留自查、验证、推送授权、已有人工审批和平台保护。{% if team_mode %}中风险需一位同事批准，高风险需 CODEOWNERS 批准。{% else %}高风险需本人确认。{% endif %}削弱测试仍需 `allow-test-weakening`。直推仅在平台和项目允许时使用。直推限制由 `ship` 和平台保护执行，本地 pre-push 仅做快速检查。CI 的审核报告校验仅针对 {{ pr }}。独立审核可以单独进行，结果直接返回会话。{{ pr }} 未做审核时删除整个审核段，已附报告必须通过校验。
 
 **并行开发时**：会动共享契约（接口、配置结构、schema）的任务，先{% if use_trellis %}在任务的 `design.md` 里写清方案（大功能用 Trellis 父任务拆子任务，父任务负责整体验收）{% else %}用 `decision` 记录方案{% endif %}、单独合一个"接口 + 兼容测试"的小 {{ pr }}，再让依赖它的任务并行开工。合并前必须在最新主干上重跑 CI（{% if vcs == "gitlab" %}MR 多了可以开合并结果流水线和合并列车，这两个是 GitLab 付费版功能；其他项目按既有同步策略重跑流水线{% else %}PR 多了就开 GitHub 合并队列，`agent-kit.yml` 已经监听 `merge_group`{% endif %}）。
+
+## 纯文档分流
+
+仅用于普通 {{ pr }}。默认名单为空，继续全量验证。先查原有作业，排除参与发布、构建、代码生成、提示词加载或示例测试的文档。保留必要的文档检查。项目确认后，在 `.agent-kit/ci-exempt` 每行写一个仓库相对路径。文件精确匹配，目录以 / 结尾并递归匹配。仅支持普通 `.md` 文档，不用通配符。
+
+```text
+README.md
+docs/user-guide/
+{% if use_trellis -%}
+.trellis/workspace/
+{% endif -%}
+```
+
+**保留检查结果**。仅列路径时，CI 从目标提交读取规则，核对整批差异和改名前后路径。全部属于低风险文档时，在安装依赖前运行严格自检和冲突标记检查，跳过构建、测试和 smoke。风险和审核作业照常执行。CI 名单不会修改 `.agent-kit/review-exempt` 的审核要求。
+
+**可选的提前过滤**。只有确认可以缺少全部 agent-kit 检查时，才在名单中单独写一行 `@native`。{% if vcs == "github" %}GitHub 用 [paths-ignore](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore) 跳过整个 PR 工作流。若 verify 或 risk 是必需检查，跳过可能导致合并一直等待。{% else %}需要 GitLab 19.2 及以上。用 [rules:changes:regexp](https://docs.gitlab.com/ci/yaml/#ruleschangesregexp) 在调度前过滤三个 agent-kit 作业，其他作业仍按项目自己的规则触发。正则超过 255 字符时保留作业。开启「流水线必须成功」或版本未确认时不要启用。{% endif %}严格审核模式禁用提前过滤。不要为省 CI 放宽合并保护。
+
+- **同步**。运行 `scripts/kit ci`，核对 `{{ ci_file }}` 的生成区并与名单一起提交。平台只看路径，无法检查权限、内容或审核报告。规则只枚举同步时 Git 索引中符合条件的文档。新文档先走轻量验证，需要提前过滤时再同步。
+- **验证**。`scripts/kit ci --check` 只读核对规则。`scripts/kit ci --plan origin/<目标>` 按目标提交预判当前 HEAD，`native` 表示命中已同步的提前过滤规则，`docs` 表示轻量验证，`full` 表示全量。预判不查询平台，不包括未提交的文件。分别演练纯文档、混合代码和风险规则变更。
+- **撤销**。删除 `@native` 后同步可恢复检查结果。清空名单并同步可恢复全量。
+
+混合改动、判定不明、受保护分支推送及{% if vcs == "github" %}合并队列{% else %}合并结果流水线和合并列车{% endif %}均保留全量。本地 `scripts/verify` 始终全量。
 
 ## 可选复盘和清理
 

@@ -11,20 +11,6 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-base=""; enforce=0; source_commit=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --base) [ -n "${2:-}" ] || { echo "--base 需要 ref" >&2; exit 2; }; base="$2"; shift 2 ;;
-    --level-at) source_commit=$(git rev-parse --verify "$2^{commit}"); shift 2 ;;
-    --enforce) enforce=1; shift ;;
-    *) echo "未知参数 $1" >&2; exit 2 ;;
-  esac
-done
-if [ -n "$source_commit" ] && [ "$enforce" = 1 ]; then
-  echo "--level-at 与 --enforce 不可同时使用" >&2; exit 2
-fi
-if [ -z "$base" ]; then base=$(scripts/kit target --base); fi
-mb=$(git merge-base "$base" "${source_commit:-HEAD}") || { echo "无法和 $base 比较，请检查目标和历史是否完整" >&2; exit 2; }
 rules=${AGENT_KIT_RISK_RULES:-.agent-kit/risk-paths}
 local_rules=${AGENT_KIT_LOCAL_RULES:-.agent-kit/risk-paths.local}
 [ -r "$rules" ] && [ -s "$rules" ] || { echo "缺少风险规则 $rules" >&2; exit 2; }
@@ -43,24 +29,6 @@ is_test() {
   esac
   return 1
 }
-
-# 对比基线和当前工作区（含未提交改动），CI 上工作区是干净的。
-# --level-at 仅供审核策略读取指定提交的风险级别。路径以 NUL 分隔，改名保留两端。
-range=("$mb")
-if [ -n "$source_commit" ]; then range+=("$source_commit"); fi
-changes=(); paths=(); previous=()
-tmp_diff=$(mktemp)
-trap 'rm -f "$tmp_diff"' EXIT
-git diff --name-status -z -M "${range[@]}" > "$tmp_diff"
-while IFS= read -r -d '' st && IFS= read -r -d '' f; do
-  old=""
-  case "$st" in R*) old=$f; IFS= read -r -d '' f ;; esac
-  changes+=("$st"); paths+=("$f"); previous+=("$old")
-done < "$tmp_diff"
-if [ ${#changes[@]} -eq 0 ]; then
-  if [ -n "$source_commit" ]; then echo 0; else echo "风险：无改动"; fi
-  exit 0
-fi
 
 # 1. 按路径规则（改名时新旧路径都算：把文件挪出高风险目录也是高风险改动）
 path_rule() {
@@ -81,6 +49,50 @@ path_rule() {
   done < "$2"
   return 1
 }
+
+# CI 生成和判断用同一套路径优先级。只回传低风险、非测试路径，保持 NUL 分隔。
+if [ "$#" = 1 ] && [ "$1" = --ci-low-paths ]; then
+  while IFS= read -r -d '' path; do
+    is_test "$path" && continue
+    level=0; reasons=()
+    path_rule "$path" "$local_rules" || path_rule "$path" "$rules" || true
+    if [ "$level" = 0 ]; then printf '%s\0' "$path"; fi
+  done
+  exit 0
+fi
+
+base=""; enforce=0; source_commit=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) [ -n "${2:-}" ] || { echo "--base 需要 ref" >&2; exit 2; }; base="$2"; shift 2 ;;
+    --level-at) source_commit=$(git rev-parse --verify "$2^{commit}"); shift 2 ;;
+    --enforce) enforce=1; shift ;;
+    *) echo "未知参数 $1" >&2; exit 2 ;;
+  esac
+done
+if [ -n "$source_commit" ] && [ "$enforce" = 1 ]; then
+  echo "--level-at 与 --enforce 不可同时使用" >&2; exit 2
+fi
+if [ -z "$base" ]; then base=$(scripts/kit target --base); fi
+mb=$(git merge-base "$base" "${source_commit:-HEAD}") || { echo "无法和 $base 比较，请检查目标和历史是否完整" >&2; exit 2; }
+# 对比基线和当前工作区（含未提交改动），CI 上工作区是干净的。
+# --level-at 仅供审核策略读取指定提交的风险级别。路径以 NUL 分隔，改名保留两端。
+range=("$mb")
+if [ -n "$source_commit" ]; then range+=("$source_commit"); fi
+changes=(); paths=(); previous=()
+tmp_diff=$(mktemp)
+trap 'rm -f "$tmp_diff"' EXIT
+git diff --name-status -z -M "${range[@]}" > "$tmp_diff"
+while IFS= read -r -d '' st && IFS= read -r -d '' f; do
+  old=""
+  case "$st" in R*) old=$f; IFS= read -r -d '' f ;; esac
+  changes+=("$st"); paths+=("$f"); previous+=("$old")
+done < "$tmp_diff"
+if [ ${#changes[@]} -eq 0 ]; then
+  if [ -n "$source_commit" ]; then echo 0; else echo "风险：无改动"; fi
+  exit 0
+fi
+
 for i in "${!changes[@]}"; do
   st=${changes[i]}; f=${paths[i]}; old=${previous[i]}
   for path in "$f" "$old"; do

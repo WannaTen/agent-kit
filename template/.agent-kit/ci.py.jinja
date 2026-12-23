@@ -1,0 +1,262 @@
+"""Compile optional platform filters, or classify one committed PR/MR diff."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LIST = Path(".agent-kit/ci-exempt")
+WORKFLOW = Path("{{ ci_file }}")
+GITHUB = WORKFLOW.parts[0] == ".github"
+INDENT = "    " if GITHUB else "      "
+BEGIN = INDENT + "# BEGIN agent-kit ci-exempt\n"
+END = INDENT + "# END agent-kit ci-exempt\n"
+GL_PREFIX, GL_SUFFIX = r"\A(?!(?:", r")\z).*"
+RISK_FILES = ("scripts/risk", ".agent-kit/risk-paths", ".agent-kit/risk-paths.local")
+PROTECTED = {
+    "AGENTS.md",
+    "CLAUDE.md",
+    "SKILL.md",
+    "architecture.md",
+    "code-standards.md",
+    "agent-kit.md",
+    "agent-kit-setup.md",
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def ordinary(path):
+    # 只允许字面路径。排除平台 glob、变量替换、控制字符和隐藏的流程目录。
+    parts = path.rstrip("/").split("/")
+    if not re.fullmatch(r"[\w./ -]+", path) or "//" in path:
+        return False
+    if path.startswith((".trellis/tasks/", ".trellis/workspace/")):
+        parts = parts[1:]
+    return all(p.strip() and not p.startswith(".") for p in parts) and (
+        path.endswith("/") or (path.endswith(".md") and parts[-1] not in PROTECTED)
+    )
+
+
+def policy(text):
+    entries = set()
+    native = False
+    for number, raw in enumerate(text.splitlines(), 1):
+        entry = raw.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if entry == "@native":
+            native = True
+        elif ordinary(entry):
+            entries.add(entry)
+        else:
+            raise ValueError(
+                f"{LIST} 第 {number} 行需要普通 Markdown 文件或以 / 结尾的目录"
+            )
+    return entries, native
+
+
+def eligible(paths, entries, root):
+    directories = tuple(p for p in entries if p.endswith("/"))
+    names = sorted(
+        p for p in paths if (p in entries or p.startswith(directories)) and ordinary(p)
+    )
+    if not names:
+        return set()
+    kit = root / ".agent-kit"
+    env = dict(
+        os.environ,
+        AGENT_KIT_RISK_RULES=str(kit / "risk-paths"),
+        AGENT_KIT_LOCAL_RULES=str(kit / "risk-paths.local"),
+    )
+    output = subprocess.check_output(
+        ["bash", str(root / "scripts/risk"), "--ci-low-paths"],
+        input=b"".join(os.fsencode(p) + b"\0" for p in names),
+        env=env,
+    )
+    return {os.fsdecode(p) for p in output.split(b"\0") if p}
+
+
+def changed(start, end):
+    # 禁用改名识别，保留新旧两端。可执行位、符号链接和子模块一律全量。
+    raw = git(
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        start,
+        end,
+        "--",
+    )
+    items = iter(raw.split(b"\0")[:-1])
+    paths = set()
+    for meta in items:
+        old, new = meta[1:].split()[:2]
+        if {old, new} - {b"000000", b"100644"}:
+            return set()
+        paths.add(os.fsdecode(next(items)))
+    return paths
+
+
+def plan(base, head):
+    def commit(ref):
+        return (
+            git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+            .decode()
+            .strip()
+        )
+
+    base, head = commit(base), commit(head)
+    if not git("ls-tree", base, "--", str(LIST)).startswith(b"100644 blob "):
+        return "full"
+    entries, native = policy(git("show", f"{base}:{LIST}").decode())
+    if not entries:
+        return "full"
+    (start,) = git("merge-base", "--all", base, head).decode().split()
+    paths = changed(start, head)
+    if not paths:
+        return "full"
+    # GitHub 检出合并结果。源分支和实际验证的合并差异必须一致。
+    if head != commit("HEAD") and paths != changed(base, "HEAD"):
+        return "full"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name in RISK_FILES:
+            dest = root / name
+            dest.parent.mkdir(exist_ok=True)
+            dest.write_bytes(git("show", f"{base}:{name}"))
+        if paths != eligible(paths, entries, root):
+            return "full"
+        if native:
+            _, saved, _ = sections(git("show", f"{base}:{WORKFLOW}").decode())
+            if saved:
+                block = saved.partition("\n")[2]
+                if saved != stamped(entries, block, root):
+                    return "full"
+                if covered(block, paths):
+                    return "native"
+        return "docs"
+
+
+def covered(block, paths):
+    # 只识别本工具生成的字面路径，无须加载 YAML 或在本地执行项目正则。
+    if GITHUB:
+        return {f'      - "{p}"' for p in paths} <= set(block.splitlines())
+    alternatives = block.partition(GL_PREFIX)[2].partition(GL_SUFFIX)[0]
+    return {re.escape(p) for p in paths} <= set(alternatives.split("|"))
+
+
+def native_filter(entries):
+    # 平台只能看路径。目录只展开到确认过的普通文档，绝不生成 docs/**。
+    tracked = git("ls-files", "--stage", "-z").split(b"\0")
+    names = {
+        os.fsdecode(line.split(b"\t", 1)[1])
+        for line in tracked
+        if line.startswith(b"100644 ")
+    }
+    docs = sorted(eligible(names, entries, Path(".")))
+    if not docs:
+        return ""
+    if GITHUB:
+        if len(docs) >= 3000:
+            print("文件数量达到 GitHub 差异过滤上限，保留作业内分流", file=sys.stderr)
+            return ""
+        return "    paths-ignore:\n" + "".join(f'      - "{p}"\n' for p in docs)
+    # GitLab changes 在任一路径匹配时为真，匹配名单之外的路径才能保住混合 MR。
+    pattern = GL_PREFIX + "|".join(re.escape(p) for p in docs) + GL_SUFFIX
+    if len(pattern) > 255:
+        print("GitLab 路径正则超过 255 字符，保留作业内分流", file=sys.stderr)
+        return ""
+    return f"      changes:\n        regexp: '{pattern}'\n"
+
+
+def stamped(entries, block, root):
+    # 固定上次同步的路径快照。校验规则与生成内容，不因名单目录里新增文件而阻止提交。
+    digest = hashlib.sha256(json.dumps(sorted(entries)).encode())
+    for path in RISK_FILES:
+        digest.update(b"\0" + (root / path).read_bytes())
+    digest.update(b"\0" + block.encode())
+    return f"{INDENT}# ci-exempt {digest.hexdigest()}\n{block}"
+
+
+def sections(text):
+    if (
+        text.count(BEGIN) != 1
+        or text.count(END) != 1
+        or text.index(BEGIN) > text.index(END)
+    ):
+        raise ValueError(f"{WORKFLOW} 缺少唯一的 ci-exempt 生成区域")
+    before, _, rest = text.partition(BEGIN)
+    previous, _, after = rest.partition(END)
+    return before, previous, after
+
+
+def check_location(before, after):
+    # 合并已有工作流时，不能把第二份路径条件写到同一事件或写入 push。
+    owner = "  pull_request:" if GITHUB else "    - &agent-kit-request"
+    _, found, prefix = before.rpartition(owner + "\n")
+    boundary = r"^ {0,3}\S" if GITHUB else r"^ {0,5}\S"
+    siblings = re.split(boundary, prefix + after, maxsplit=1, flags=re.MULTILINE)[0]
+    key = "paths(?:-ignore)?" if GITHUB else "changes"
+    if (
+        not found
+        or not siblings.startswith(prefix)
+        or re.search(rf"^{INDENT}{key}\s*:", siblings, re.MULTILINE)
+    ):
+        raise ValueError(
+            f"{WORKFLOW} 过滤位置已变或存在手工路径条件，请先核对，未覆盖项目配置"
+        )
+
+
+def sync(check):
+    if LIST.is_symlink() or not LIST.is_file():
+        raise ValueError(f"{LIST} 须为普通文件")
+    entries, native = policy(LIST.read_text(encoding="utf-8"))
+    review = json.loads(Path(".agent-kit/branches.json").read_text())["review_mode"]
+    if WORKFLOW.is_symlink() or not WORKFLOW.is_file():
+        raise ValueError(f"{WORKFLOW} 须为普通文件")
+    text = WORKFLOW.read_text(encoding="utf-8")
+    before, previous, after = sections(text)
+    block = expected = ""
+    if native and entries and review in ("light", "adaptive"):
+        block = previous.partition("\n")[2] if check else native_filter(entries)
+        expected = stamped(entries, block, Path("."))
+        if block:
+            check_location(before, after)
+    updated = before + BEGIN + expected + END + after
+    if text != updated:
+        if check:
+            raise ValueError("CI 白名单与平台过滤规则不一致，请运行 scripts/kit ci")
+        WORKFLOW.write_text(updated, encoding="utf-8")
+    if not check:
+        print(
+            f"{LIST} 共 {len(entries)} 条，平台过滤{'已启用' if block else '未启用'}，请核对 {WORKFLOW}"
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--sync", action="store_true")
+    mode.add_argument("--plan", metavar="BASE")
+    parser.add_argument("--head", default="HEAD")
+    args = parser.parse_args()
+    try:
+        if args.plan is not None:
+            print(plan(args.plan, args.head))
+        else:
+            sync(args.check)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        if args.plan is None:
+            sys.exit(str(error))
+        print(f"无法判定文档范围，执行全量验证（{error}）", file=sys.stderr)
+        print("full")

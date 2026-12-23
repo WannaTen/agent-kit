@@ -44,7 +44,9 @@ except ImportError:  # Python < 3.11：pyproject 退回到纯文本匹配
 KIT = Path(__file__).resolve().parent
 BRANCH = "agent-kit-adopt"
 # 和 copier.yml 的 _skip_if_exists 一致：这些文件归项目所有，已存在就保留
-PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent-kit/risk-paths.local", ".agent-kit/review-exempt", "docs/agent-kit-setup.md", ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
+PROJECT_OWNED = {".agent-kit/.gitignore", ".agent-kit/project-rules.md", ".agent-kit/risk-paths.local",
+                 ".agent-kit/review-exempt", ".agent-kit/ci-exempt", "docs/agent-kit-setup.md",
+                 ".gitignore", "CLAUDE.md", "LESSONS.md", "scripts/smoke", ".github/CODEOWNERS",
                  ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/task.md",
                  ".gitlab/CODEOWNERS", ".gitlab/merge_request_templates/Default.md", ".gitlab/issue_templates/task.md",
                  ".gitlab-ci.yml", "docs/architecture.md", ".trellis/spec/project/architecture.md"}
@@ -860,6 +862,7 @@ def render_adopt(name, kb, trellis, remaining, kept, facts, notes):
 6. **迁移原有规则。** 先读已有的 `.agent-kit/project-rules.md`（若存在）。核对原 `CLAUDE.md`、原 AGENTS.md 和人补充的注意事项，把确认长期有效的项目约束合并到 `.agent-kit/project-rules.md`，保留原有规则，冲突时先问人。已有专项规范只加链接，编码规范放在 `{kb}/code-standards.md`{"或 `.trellis/spec/` 对应的层" if trellis else ""}。旧模板未提供项目规则文件时，沿用 `AGENTS.md` 末尾的项目说明。完成后 `CLAUDE.md` 只剩 `@AGENTS.md` 一行，删掉「原有的项目说明（待整理）」一节。
 7. **处理 legacy 文件。** `.agent-kit/legacy/` 里的每个文件：内容并进 agent-kit 对应文件，或者确认不再需要。处理完删除 `.agent-kit/legacy/`。项目原有的 CI 保留；agent-kit 的 CI 如果和原有 CI 重复跑同样的测试，在 PR/MR 里说明，由人决定保留哪个。
 8. **调风险规则。** 按项目实际补 `.agent-kit/risk-paths.local`（旧模板没有此文件时用 `.agent-kit/risk-paths`）：数据库迁移、对外 API 定义、持久数据格式、鉴权、按校验和发布的目录等设为 high。
+   **评估纯文档 CI。** 核对原有工作流的触发范围、重复耗时和必需检查。排除发布、构建、测试和提示词依赖的文档。若模板支持 `.agent-kit/ci-exempt`，只按项目确认的路径配置，默认留空，不沿用审核白名单。先读项目手册「纯文档分流」。启用 `@native` 前确认平台兼容且可缺少全部 agent-kit 检查。运行 `scripts/kit ci`，演练纯文档、混合代码和高风险改动。记录原有作业是否仍会运行，未经确认不改项目已有工作流。
 {"9. **对接 Trellis。** 核对已有 spec 和索引，缺少的层按需用 `trellis-spec-bootstrap` 补齐。项目级只留跨模块约束和索引，领域规则放对应层。已有权威说明直接链接。任务验收与迁移计划留在 Trellis 任务中。按角色选取相关上下文，避免重写现有规范或另建流程。" if trellis else "9. **核对知识入口。** 项目架构与代码规范沿用现有 docs，必要时在模板中链接。迁移计划留在任务或设计决策中。"}
 10. **把长期事实落到长期位置。** 「探测结果」「可能不能随便改的东西」「人补充的注意事项」里核实过、以后还有效的内容，不能只留在这份文件里：
     - 禁改目录及原因、测试限制、合并与部署约定 → 步骤 6 的项目专属规则。启动方式等事实留在 README 或 `AGENTS.md` 末尾
