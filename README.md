@@ -1,18 +1,48 @@
 # agent-kit
 
-新项目初始化时，一次性装好"和 coding agent 协作"的整套流程：规则、验证命令、hooks、skills、CI、自我修正 loop。单人带多个 agent、多人各带 agent 都适用。用 [Copier](https://copier.readthedocs.io/) 生成，模板改进后可以同步到已有项目。
+**agent-kit 帮项目建立、执行和持续改进适合自己的工程质量体系。** 在 AI 高速、并行开发时，让功能回归尽早暴露、模块边界保持清晰、后续修改和接手的成本可控。
 
-默认只装 agent-kit 自己（30 个文件左右，不需要 node）。可选**组合 [Trellis](https://github.com/mindfold-ai/Trellis)（固定 0.6.17）**：Trellis 管一个任务怎么做（PRD、设计、实现和检查子 agent、工作日志、跨会话接续），agent-kit 管怎样算合格、怎样不崩（检查命令、hooks、CI 门禁、风险判断、跨任务复盘和清理）。新项目生成时加 `-d use_trellis=true` 打开；已有项目如果已经装了 Trellis，`adopt` 自动用组合模式，不重新安装。
+## 设计原则
 
-日常从 `AGENTS.md` 和项目禁区开始，按任务读取相关规范。问答和原任务里的错字修订不额外建任务。交付时再加载验证和合并流程。来源和论证见 `/workspace/research/agent-collab-workflow-answer-2026-12-06.md`。
+AI 负责快速实现。启用 [Trellis](https://github.com/mindfold-ai/Trellis) 时，由它组织从规划到实现和检查的开发流程。agent-kit 负责把项目的质量要求落实到测试、审核和 CI。人决定关键取舍和可接受的风险。
+
+| 目标 | 怎样判断 | 现有手段 |
+|---|---|---|
+| 功能正确性 | 用户能否完成任务？失败路径和旧行为是否符合预期？ | 项目测试、真实入口 smoke、测试削弱检测、按风险独立审核 |
+| 架构一致性 | 改动是否遵守模块职责、依赖方向、数据归属和对外契约？ | 项目架构规范、项目提供的测试或 lint、审核与人工确认 |
+| 长期可维护性 | 同类缺陷是否反复出现？下一次修改是否更容易理解、验证和回退？ | 用 `retro` 追查返工根因，按需用 `gc` 排查重复实现、失效约束和接手障碍 |
+
+**先检验已有能力，再决定是否复用。** 沿一条用户路径和一次典型修改，核实能否防住具体误改。保障有效就保留，局部漏检先补强。反复返工指向同一个设计缺陷时，比较继续修补与分阶段重构的代价。先用测试保护行为，逐步迁移，确认回退和兼容条件后移除旧路径。
+
+**控制日常成本。** [质量体系建设指南](guides/quality.md)留在工具库，接入和专项评估时按需使用。项目只保留适用的规范、测试和执行入口。已有工具或技能能解决的问题不增加角色和流程。复盘时比较拦截效果、误报、等待和维护成本。
+
+例如，项目规定 CLI 只能经服务层访问存储。直接访问存储也可能返回正确结果，功能测试和 smoke 都会通过。`doctor` 能检查架构文档是否就位，`risk` 能标记敏感路径。要自动拦住这类越界依赖，可在项目现有测试或 lint 中检查依赖方向，让 `scripts/verify` 和 CI 一起执行。
+
+**并行开发的边界。** 代码冲突交给 AI 和 Git 处理，agent-kit 不另建任务调度或文件锁。同步目标分支后重新验证合并结果，保留合并后目标分支的 CI 检查。两边各自通过测试，合在一起仍可能改变用户行为。
+
+## 评估一个项目
+
+只读探查可在接入前或接入后使用，仅需 Git 和 Python。普通接入已包含同一批线索。
+
+```sh
+/workspace/agent-kit/adopt --assess /path/to/project
+```
+
+命令只查本地 HEAD 的 Git 对象，列出候选规范、测试、CI 和可能放行失败的位置。它不读取未提交修改、不运行项目、不判定质量。文件名和关键词会漏报、误报，例如允许失败的作业可能只是实验。按[建设指南](guides/quality.md)核对调用路径、断言、实际执行和历史问题。
+
+已接入本版的项目可以直接问 agent “用 gc 只读评估配置保存的可维护性，模拟新增一个可选字段。给出已有保护、优先改进和复测方法。” 有历史时可用 `retro` 核实复发原因。无需重新安装、访问工具库或另建报告。见[实施阶段和验收](ROADMAP.md)。
 
 ## 需求与方案选择
 
-需求不清或要出方案时，按生成项目的 `.agent-kit/planning.md` 先核实底层目标。若范围、成本或风险偏好会改变选择，agent 用 Ask User 给出推荐项和取舍，等用户选择。已有明确偏好时不重复询问。有设计空间时借鉴其他领域，比较三版可行方案，用反例检验首选，再给出建议。可行做法不足三种时说明原因。明确的小修复只核实根因和影响。
+日常从 `AGENTS.md` 和项目禁区开始，按任务读取相关规范。问答和原任务里的错字修订不额外建任务。交付时再加载验证和合并流程。来源和论证见 `/workspace/research/agent-collab-workflow-answer-2026-12-06.md`。
+
+需求不清或要出方案时，按生成项目的 `.agent-kit/planning.md` 先核实底层目标。若范围、成本或风险偏好会改变选择，agent 用 Ask User 给出推荐项和取舍，等用户选择。已有明确偏好时不重复询问。明确的小修复只核实根因和影响，普通功能简要比较可行做法。有实质设计空间、涉及架构或重大取舍时，借鉴其他领域，比较三版可行方案，用反例检验首选。可行做法不足三种时说明原因。
 
 轻量模式由 `task-start` 和 `decision` 引用同一份规则。组合模式在 `trellis-brainstorm` 中使用，结论进入原有规划文件和最终审批，不修改 Trellis 自带技能。
 
 ## 用法
+
+用 [Copier](https://copier.readthedocs.io/) 生成，模板改进后可以同步到已有项目。默认只装 agent-kit，轻量模式无需 Node。组合 Trellis（固定 0.6.17）时可用 PRD、设计、实现和检查子 agent、工作日志及跨会话接续。新项目生成时加 `-d use_trellis=true` 打开。已有项目如果已经装了 Trellis，`adopt` 自动用组合模式，不重新安装。
 
 ### 让 agent 来装
 
@@ -30,7 +60,7 @@ droid exec --auto medium "按 /workspace/agent-kit/INSTALL.md 给这个项目装
 ```sh
 uv tool install copier          # 项目和 CI 需要 git、bash 和 python3，Trellis 还需要 node（npx）
 
-# 新项目（或已有项目根目录）
+# 新项目（已有代码的仓库用下方 adopt）
 copier copy --trust /workspace/agent-kit my-project
 cd my-project
 git init   # 已有仓库跳过
@@ -41,7 +71,7 @@ scripts/setup
 scripts/doctor --strict && scripts/verify
 ```
 
-初始化验收清单在生成项目的 `docs/agent-kit.md`。
+初始化验收清单在生成项目的 `docs/agent-kit.md`。Copier 默认取最新发布标签。试用未发布版本时，新项目传 `--vcs-ref HEAD`，已有项目给 `adopt` 传 `--ref HEAD`，核对所选模板版本。
 
 ### 已有项目
 
@@ -56,6 +86,7 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 
 `adopt` 要求工作区干净，会从当前分支新建 `agent-kit-adopt` 分支，先把模板渲染到临时目录逐个比对，再在一个临时 worktree 里生成并提交，成功后才切到新分支。任何一步失败（比如原 settings.json 不是合法 JSON、离线时拉不到 Trellis）都会整体撤销：项目目录不动、分支删掉，修好原因直接重跑。和 agent-kit 同名的文件如果被 `.gitignore` 忽略了，adopt 一开始就停下，交给人处理。生成时：
 - 项目自己拥有的文件不覆盖：`.gitignore`（只补条目）、`CLAUDE.md`（开头加一行 `@AGENTS.md`）、PR / MR 模板、CODEOWNERS、根 `.gitlab-ci.yml`、架构文档、smoke。
+- 首次接入原样保留已有代码规范、Trellis 项目索引和验证说明。接入 agent 核对内容、补齐缺口和链接。以后模板变更走 Copier 合并，升级预览中核对定制和冲突。
 - 原 `AGENTS.md`、`.claude/settings.json`、`.factory/settings.json` 自动合并：前者并进 `AGENTS.md` 末尾的「原有的项目说明（待整理）」，后两者的权限和 hooks 并进新的 settings。
 - 项目里有 `.factory/` 时自动选 `droid=true`，给 Droid 也配上 Stop hook；项目已经装了 Trellis 时自动用组合模式（不指定 `use_trellis` 的话），按 Trellis 实际配置的平台合并 hooks，不会凭空生成 `.claude/settings.json`；项目装的 Trellis 版本和 agent-kit 固定的不一样时，写进待人决定。
 - 其他同名文件（如项目已有的 `scripts/check`）移到 `.agent-kit/legacy/`。agent-kit 的 CI 放在单独的文件里，不改项目原有的作业：GitHub 是 `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`，adopt 只在根 `.gitlab-ci.yml` 里加一条 include（见下面的「GitLab」）。
@@ -65,6 +96,8 @@ scripts/doctor --strict && scripts/verify           # 然后开 PR / MR 让人�
 **Trellis 角色分工。** `adopt` 只在终端列出 PATH 中找到的 `codex`、`claude`、`droid`，不启动客户端。执行 ADOPT.md 的 agent 先核对实际客户端、模型列表、已有配置和派发能力，再请你选择每个角色。可回答“规划用当前 Codex，开发用 Codex 的模型 B，检查继承主会话，调研沿用原配置”，也可自填或暂不配置。
 
 例如确认用 Codex 开发后，接入 agent 在项目的 `.codex/agents/trellis-implement.toml` 中设置 `model`。只有客户端加载并实际调用该角色时才生效。Trellis 0.6.17 的 Codex 派发模式默认为 `auto`，选用 `inline` 时开发和检查留在主会话。跨客户端分工需要另行交接。无人值守时保留原配置，未验证项写进接入报告，不为验证发起付费调用。
+
+**架构一致性。** `adopt` 按文件名提示已有架构文档、边界测试和依赖规则。接入 agent 核对实际调用和测试范围，缺口按确认的方案补齐。报告区分反例验证通过、仅配置和人工审核。历史例外按具体依赖记录，避免用数量抵消新增违规。见生成项目 `docs/agent-kit.md` 的「架构一致性」和 [Python 测试示例](tests/fixture-python/architecture.py)。
 
 **交接信息从哪来、放在哪。** 接入一个项目需要的信息分三路生成，分两类存放：
 
@@ -183,7 +216,7 @@ scripts/doctor --strict && scripts/verify
 | 早反馈 | `.githooks/pre-push`、`.claude/hooks/stop-check.sh` | 启用后在推送前检查工作区（推送的不是当前 HEAD、或已跟踪文件有未提交改动时先拒绝，因为 check 检查的是工作区）；Claude Code 和 Droid 在 check 不过时会被打回一次 |
 | 最终判定 | `.github/workflows/agent-kit.yml`；GitLab 是 `.gitlab/agent-kit.gitlab-ci.yml`（根 `.gitlab-ci.yml` include 它） | `verify` + `risk`（用基线分支的规则评判 PR / MR） |
 | 工作流 | `.agents/skills/`（`.claude/skills` 链接过去） | task-start、verify、ship、decision、retro、gc |
-| 持续治理 | `gc` 深度分析、`retro` 专项复盘（默认只读） | 架构演变、接手成本、PR/MR 瓶颈、共性根因和治理效果 |
+| 持续治理 | `gc` 深度分析、`retro` 专项复盘（默认只读） | 可维护性、架构演变、分阶段重构建议、PR/MR 瓶颈、共性根因和治理效果 |
 | 自我修正 | `retro`、`gc`（按需或定时）、`scripts/ralph`、`loops/README.md` | 教训升级成检查；有上限的自动迭代 |
 | 多人模式 | `.github/CODEOWNERS`（GitLab 是 `.gitlab/CODEOWNERS`）、任务认领、规则所有者 | 只多这三样 |
 
@@ -195,9 +228,9 @@ Trellis 的 `init` 遇到已存在的 `AGENTS.md`、`.claude/settings.json` 会�
 - `.claude/settings.json`：保留 Trellis 的 hooks，加上 agent-kit 的 Stop hook，以及 `trellis-check` 子 agent 结束时跑 `scripts/check` 的 SubagentStop hook。
 - `.factory/settings.json`（Trellis 配了 Droid 时，即 `trellis init --droid`；生成时选 `droid=true` 会自动加上）：保留 Trellis 的 hooks，只加 Stop hook。Droid 的 SubagentStop 输入里没有子 agent 类型，matcher 也会被忽略，加上就会在每个子 agent（包括只读的 research）结束时都拦一次，所以不加。
 - 配了哪些平台以 Trellis 实际生成的文件为准（`.trellis/.template-hashes.json`），没配的平台不生成 settings。
-- skills：Trellis 的 `.claude/skills` 和 `.agents/skills` 内容不同，不能用符号链接；agent-kit 的 4 个 skill 两处各放一份。Codex 和 Droid 直接读 `.agents/skills`，不再复制。
+- skills：Trellis 的 `.claude/skills` 和 `.agents/skills` 内容不同，不能用符号链接。启用 Claude 时同步 agent-kit 的交付与治理技能。Codex 和 Droid 直接读 `.agents/skills`。
 - 去重：不装 `task-start`、`decision`（由 Trellis 的任务、PRD、design.md 代替）；保留 `verify`（走真实用户路径）、`ship`（Trellis 到本地提交为止）、`retro`、`gc`（跨任务，Trellis 没有）。
-- 项目知识放在 `.trellis/spec/project/`（architecture、code-standards、verification），这一层 Trellis 不管，`trellis update` 不会覆盖。
+- 项目级 spec 在 `.trellis/spec/project/` 维护跨模块职责、约束及验证入口。领域规则归对应层 spec。已有权威文档只加链接。一次任务的需求、验收、迁移计划留在 Trellis 任务。全局禁区留在 `.agent-kit/project-rules.md`。
 - ruff 不检查 Trellis 自带的 Python 脚本；`scripts/risk` 把 `.trellis/tasks`、`workspace` 记为低风险，项目层 spec 记为高风险，其他层 spec 记为中风险，Trellis 流程文件记为高风险。
 - `scripts/doctor` 会检查合并状态。以后 `trellis update` 覆盖掉 agent-kit 的 hook，或有人直接改了 AGENT-KIT 块，doctor 会报错，`scripts/setup` 能修复。CI 里（设置了 `CI` 环境变量）`scripts/setup` 只装依赖、不做这种修复，否则提交进来的不一致会在 CI 里被悄悄修好、查不出来。
 

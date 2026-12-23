@@ -7,8 +7,8 @@
 - [ ] `scripts/setup` 能在干净 checkout 上跑通
 - [ ] `scripts/check`、`scripts/verify` 里的命令是真实的（{% if lint_cmd or test_cmd %}按 `.agent-kit/copier-answers.yml` 里的命令生成{% else %}默认命令按 {{ stack }} 生成{% endif %}；要换命令，用 `scripts/kit set`，见下面「改命令和其他参数」）
 - [ ] `scripts/smoke` 从真实入口走通一条核心用户路径；**故意改坏核心逻辑，smoke 会失败**
-- [ ] `{{ kb }}/architecture.md` 写了模块、依赖方向、数据归属、对外契约{% if use_trellis %}
-- [ ] 做完 Trellis 的 `00-bootstrap-guidelines` 任务：把 `.trellis/spec/` 里用不到的层删掉，用得到的按项目实际写（不要留通用模板）
+- [ ] `{{ kb }}/architecture.md` 写了模块、依赖方向、数据归属、对外契约。按[架构一致性](#架构一致性)核实关键边界如何验证{% if use_trellis %}
+- [ ] 按 Trellis 的 `00-bootstrap-guidelines` 任务补齐实际使用的层。先核对已有 spec，保留项目定制。已有权威说明直接链接
 - [ ] 用 Codex 的话：按 `trellis init` 的提示在 `~/.codex/config.toml` 打开 `features.hooks`，并 `/hooks` 批准一次{% endif %}
 - [ ] 用 Droid 的话：确认 Trellis 配了 Droid（`.factory/` 存在{% if use_trellis %}，没有就 `trellis init --droid`，再 `scripts/setup`{% endif %}），在 Droid 里 `/hooks` 的 Effective 页能看到 agent-kit 的 Stop hook
 - [ ] 用 `scripts/kit rules` 核对项目禁区、专项规范链接和风险路径
@@ -38,6 +38,28 @@
 {% if use_trellis %}
 子 agent 的上下文按 [项目层规范](../.trellis/spec/project/index.md) 分配。例如给实现阶段补充缺失的项目规则时运行 `python3 .trellis/scripts/task.py add-context "$task" implement .agent-kit/project-rules.md "遵守项目约束"`。把 `$task` 换成任务目录，检查阶段用 `check`。
 {% endif %}
+## 架构一致性
+
+接入时和关键边界变化时，沿一条真实调用路径核对项目约定。优先选择一旦破坏会影响多个模块、但功能测试仍可能通过的约束。只在 `{{ kb }}/architecture.md` 的相关条目旁引用检查位置，保留已有规范和工具。
+
+| 已确认的边界 | 优先复用的检查 | 反例 |
+|---|---|---|
+| CLI 经服务层访问存储 | 项目已有的依赖规则或模块导入测试 | CLI 绕过服务层，输出仍正确 |
+| 只有服务端能写入状态 | 写入入口限制或行为测试 | 客户端直接写入或重复提交 |
+| 新接口兼容旧客户端 | 真实旧数据或协议样例的契约测试 | 新增必填字段使旧请求失败 |
+
+1. 查测试发现范围、忽略项和 CI 分支条件。核实 `scripts/verify` 实际执行哪些检查，快速项可放入 `scripts/check`。缺失时优先补项目原有测试或 lint，命令变化用 `scripts/kit set` 保留原有检查。只在专项 CI 执行的单独列出。
+2. 在隔离副本或测试样例中验证合法路径通过、违规路径由预期规则拦截，恢复后复验。区分已实测、仅配置、需人工审核。没有稳定判据时，写清审核要核对的调用点和风险，避免凭目录猜分层。
+3. 历史违规先查是否已有获准例外。需要分步处理时，用项目自身机制按规则、来源和目标逐项记录已确认的存量，附原因和移除条件。新增违规必须失败，已消除的例外同步删除。旧违规消失、新违规出现，即使总数相同也要拦截。避免整目录豁免或自动刷新基线。
+
+关键检查及例外清单可在 `.agent-kit/risk-paths.local` 中按具体文件设为高风险。审核时对照目标分支，核实规则、扫描范围和例外是否被放宽。`doctor` 只检查架构文档是否就位，`risk` 提示风险，真正的越界判定由项目检查或审核完成。
+
+## 评估现有保障
+
+接入和专项改善时，按 `gc` 的「可维护性评估」选一条核心路径和一次典型修改。接入前后用同一例子核对。只在获准的隔离样例中实测反例。已有机制能拦住误改就保留，局部缺口先补强。若同类问题源于重复判断或多个写入方，按 `gc` 的「分阶段重构」先保护行为，再逐步迁移。缺少证据时标明未知。
+
+例如配置保存失败后，用户应保留自己的输入和原有数据，重试成功后只写入一次。只断言请求报错会漏掉数据损坏。先补用户可见结果和旧数据用例。若多个入口都能绕过验证，再评估统一写入入口，并用同一组样本逐个验证迁移。
+
 ## 分支与风险路径
 
 默认分支为 `{{ default_branch }}`，直推 verify 范围为 `{{ protected_branches or default_branch }}`。平台分支保护需另设。{% if require_target or protected_branches.split() %}每个任务必须确认目标。{% else %}单主干任务可沿用默认分支；若本地 origin/HEAD 指向其他分支则先确认。{% endif %}
@@ -93,13 +115,14 @@ docs/examples/
 
 | 任务示例 | 结果 |
 |---|---|
+| 用 gc 只读评估配置保存的可维护性，模拟增加一个字段 | 追踪入口、状态和验证缺口，按证据提出补强或分阶段重构建议 |
 | 用 gc 深度分析整个仓库 | 追溯架构演变，评估历史包袱和新人接手成本，列出简化与验证建议 |
 | 用 gc 做常规清理检查 | 扫描重复、死代码、违规写法或文档漂移，每次选一两类 |
 | 用 retro 分析最近 30 天的 {{ pr }} 交付效率 | 分析最慢的 5 项，分解等待、整改、CI 和合并时间，提出优化实验 |
 | 用 retro 复盘最近 90 天的共性根因，写入 LESSONS.md | 关联 Bug、返工、回滚和重复修改，提出预防措施 |
 | 用 retro 评估治理效果 | 比较措施实施前后的复发率、误报和维护成本，建议保留或精简 |
 
-同一根因在 3 个不同日期出现时提议升级为自动检查、规则或 Skill。重大事故可立即提议。
+按 `retro` 的「预防措施」判断何时修正设计、补强检查或更新长期规范。
 
 - 怎么定时触发见 `loops/README.md`。
 {%- if team_mode %}
