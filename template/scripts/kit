@@ -3,19 +3,21 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ANSWERS = Path(".agent-kit/copier-answers.yml")
 POLICY = Path(".agent-kit/branches.json")
 PROJECT_RULES = Path(".agent-kit/project-rules.md")
 RISK_RULES = Path(".agent-kit/risk-paths.local")
-KEYS = """project_name project_description stack team_mode owners use_trellis droid trellis_platforms
-default_branch protected_branches require_target review_mode install_cmd lint_cmd test_cmd test_fast_cmd
-build_cmd vcs ci_image ci_tags""".split()
+KEYS = [
+    "project_name", "project_description", "stack", "team_mode", "owners", "use_trellis", "droid",
+    "trellis_platforms", "default_branch", "protected_branches", "require_target", "review_mode",
+    "install_cmd", "lint_cmd", "test_cmd", "test_fast_cmd", "build_cmd", "vcs", "ci_image", "ci_tags",
+]
 
 
 def git(*args, cwd=None, optional=False):
@@ -75,10 +77,12 @@ def content(path):
     return None
 
 
-def customizations(old, answers=ANSWERS):
+def customizations(old, answers=ANSWERS, cache=None):
     # 用旧答案重建原模板。跳过任务，避免重新安装 Trellis 或调用项目脚本。
     (old / ANSWERS).parent.mkdir(parents=True)
     shutil.copyfile(answers, old / ANSWERS)
+    if cache:
+        replace_source(old, source_line(cache))
     copier("recopy", "--skip-tasks", "--overwrite", "--vcs-ref=:current:", "-q", cwd=old)
     if version(old) != version(Path.cwd()):
         raise SystemExit("旧模板版本不匹配，停止升级")
@@ -109,8 +113,12 @@ def show_rules():
         print(" ", path, "" if path.is_file() else "（缺失）")
 
 
-def status(details):
-    print("agent-kit", version(Path.cwd()), " 当前分支", git("branch", "--show-current") or "(detached)")
+def status(details, cache=None):
+    current = version(Path.cwd())
+    print("项目 agent-kit", current, " 当前分支", git("branch", "--show-current") or "(detached)")
+    if current == "v0.4.0":
+        print("旧版项目，请从全局入口运行 agent-kit update --dry-run")
+        return
     policy = json.loads(POLICY.read_text())
     print("交付策略", policy.get("review_mode", "旧版（严格）"))
     print("默认分支", policy["default"], " 直推 CI", " ".join(policy["push"]))
@@ -128,14 +136,17 @@ def status(details):
     report = Path("docs/agent-kit-setup.md")
     print("接入报告", report if report.is_file() else "未记录",
           "待补录" if report.is_file() and "（待填写）" in report.read_text() else "")
+    if Path(".agent-kit/alignment.py").is_file():
+        sys.stdout.flush()
+        subprocess.run([sys.executable, "-I", ".agent-kit/alignment.py", "--status"], check=True)
     smoke = Path("scripts/smoke")
     if smoke.is_file():
         print("smoke", "待实现" if "AGENT_KIT_SMOKE_TODO" in smoke.read_text() else "已配置，未运行")
     print("远端分支保护、流水线未查询。以下仅检查本地配置，不运行测试。", flush=True)
-    result = subprocess.run(["scripts/doctor"])
+    result = subprocess.run(["scripts/doctor"], check=False)
     if details:
         with tempfile.TemporaryDirectory() as tmp:
-            changed = customizations(Path(tmp))
+            changed = customizations(Path(tmp), cache=cache)
             print(f"与原模板内容不同或缺失的文件（含项目自有文件）共 {len(changed)} 个")
             for path in sorted(changed):
                 print(" ", path)
@@ -152,17 +163,18 @@ def paths(repo, *args):
     return {Path(p) for p in git(*args, "-z", cwd=repo).split("\0") if p}
 
 
-def relocate(repo, source):
-    # 旧机路径可能已失效。只在副本里换源，让 Copier 用同一仓库重建新旧版本。
+def source_line(source):
+    return "_src_path: " + json.dumps(str(source), ensure_ascii=False) + "\n"
+
+
+def replace_source(repo, line):
     path = repo / ANSWERS
     lines = path.read_text().splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if line.startswith("_src_path:"):
-            lines[i] = "_src_path: " + json.dumps(str(source), ensure_ascii=False) + "\n"
+    for i, before in enumerate(lines):
+        if before.startswith("_src_path:"):
+            lines[i] = line
             path.write_text("".join(lines))
-            git("add", str(ANSWERS), cwd=repo)
-            git("commit", "--allow-empty", "-qm", "切换模板来源（仅升级副本）", cwd=repo)
-            return
+            return before
     raise SystemExit("缺少 _src_path")
 
 
@@ -188,30 +200,47 @@ def keep_appended_rules(repo, old):
     return False
 
 
-def update(opts, tmp):
+def update(opts, tmp, cache=None):
     head = clean()
+    current = version(Path.cwd())
     repo = tmp / "project"
     # 独立索引、refs 和 config。只借用原库对象，不在原库创建 worktree 或分支。
     git("clone", "-q", "--shared", "--no-checkout", str(Path.cwd()), str(repo))
     git("checkout", "-q", "--detach", head, cwd=repo)
-    if opts.source:
-        relocate(repo, opts.source)
+    if cache or opts.source:
+        before = replace_source(repo, source_line(cache or opts.source))
+        git("add", str(ANSWERS), cwd=repo)
+        git("commit", "--allow-empty", "-qm", "切换模板来源（仅升级副本）", cwd=repo)
     custom = customizations(tmp / "old", repo / ANSWERS)
     flags = []
     if opts.ref:
         flags.extend(["--vcs-ref", opts.ref])
+    if opts.cmd == "upgrade" and not any(line.startswith("review_mode:") for line in ANSWERS.read_text().splitlines()):
+        flags.extend(["-d", "review_mode=strict"])
+        print("旧版未设置 review_mode，升级保留严格审核 strict。", flush=True)
     for kv in opts.settings:
         flags.extend(["-d", kv])
     copier("update", *flags, cwd=repo)
     conflicts = paths(repo, "diff", "--name-only", "--diff-filter=U")
+    # 全局命令只借本机模板重建新旧版本，不能把个人安装目录写进团队的答案文件。
+    if cache and ANSWERS not in conflicts:
+        replace_source(repo, before)
+    target = version(repo)
     rules = Path(".agent-kit/risk-paths")
     if rules in conflicts and keep_appended_rules(repo, tmp / "old"):
         conflicts.remove(rules)
+        # Copier 在有冲突时跳过生成步骤。旧版追加规则是这里唯一能自动消解的冲突。
+        if not conflicts:
+            git("add", str(rules), cwd=repo)
+            subprocess.run([sys.executable, "-I", ".agent-kit/ci.py", "--sync"], cwd=repo, check=True)
+            if target != current:
+                subprocess.run([sys.executable, "-I", ".agent-kit/alignment.py"], cwd=repo, check=True,
+                               env={**os.environ, "VERSION_FROM": current, "VERSION_TO": target})
     git("add", "-A", cwd=repo)
     diff = ["diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", head]
     changed = paths(repo, *diff, "--name-only")
     deleted = paths(repo, *diff, "--name-only", "--diff-filter=D")
-    print(f"agent-kit {version(Path.cwd())} → {version(repo)}")
+    print(f"agent-kit {current} → {target}")
     print(git(*diff, "--name-status", cwd=repo) or "无变化")
     for path in sorted(custom & changed):
         print("涉及项目定制", path)
@@ -225,6 +254,8 @@ def update(opts, tmp):
     if conflicts:
         raise SystemExit("升级存在冲突，项目未修改。用 --dry-run --diff 查看并先处理定制：" +
                          "、".join(map(str, sorted(conflicts))))
+    if cache and target != (opts.ref if opts.cmd == "upgrade" else current):
+        raise SystemExit("生成结果与指定版本不符，项目未修改。请核对模板标签。")
     # 旧模板没有生成的文件也可能来自项目或初始化任务，删除时同样保护。
     unsafe = {p for p in deleted if p in custom or content(tmp / "old" / p) is None}
     blocked = unsafe - set(map(Path, opts.allow_delete))
@@ -234,6 +265,12 @@ def update(opts, tmp):
     patch = subprocess.check_output(["git", *diff, "--binary", "--full-index"], cwd=repo)
     if changed:
         subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], input=patch, check=True)
+    upgraded = opts.cmd == "upgrade" and target != current
+    if upgraded:
+        print("检查升级副本中的配置（不执行项目测试）", flush=True)
+        check = subprocess.run(["scripts/doctor"], cwd=repo, env={**os.environ, "CI": "1"}, check=False)
+        if check.returncode:
+            raise SystemExit("升级副本自检失败，项目未修改。先核对 --dry-run --diff 并修复配置。")
     if opts.dry_run:
         print("预览结束，项目未修改")
         return
@@ -243,9 +280,11 @@ def update(opts, tmp):
         # 应用刚检查过的结果，不重新解析 HEAD / 最新标签。git apply 默认整份补丁成功才写入。
         subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, check=True)
         print("核对 git diff 和 git status（含新增文件），运行 scripts/doctor --strict 和 scripts/verify，再提交。")
+        if upgraded and (repo / ".agent-kit/alignment.py").is_file():
+            print("准备好后告诉项目 agent：请执行 agent-kit 升级后的工作流对齐任务，先全面审核，再按授权实施并验证。")
 
 
-def main():
+def main(argv=None, *, cache=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("show", help="查看参数")
@@ -273,7 +312,7 @@ def main():
             sub.add_argument("--ref")
             sub.add_argument("--source", type=Path, help="切换到包含新旧版本的本地模板仓库")
             sub.set_defaults(settings=[])
-    opts = parser.parse_args()
+    opts = parser.parse_args(argv)
     if getattr(opts, "source", None):
         opts.source = opts.source.resolve(strict=True)
         if not (opts.source / "copier.yml").is_file():
@@ -293,7 +332,7 @@ def main():
             if not line.startswith(("#", "_")):
                 print(line)
     elif opts.cmd == "status":
-        return status(opts.customizations)
+        return status(opts.customizations, cache)
     else:
         for kv in opts.settings:
             if "=" not in kv or kv.partition("=")[0] not in KEYS:
@@ -302,7 +341,7 @@ def main():
             parser.error("--ref 不能为空")
         opts.dry_run |= opts.diff
         with tempfile.TemporaryDirectory() as tmp:
-            update(opts, Path(tmp))
+            update(opts, Path(tmp), cache)
 
 
 if __name__ == "__main__":

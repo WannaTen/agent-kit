@@ -170,7 +170,9 @@ scripts/ralph tasks/xxx.md --agent claude --rounds 5 --minutes 60   # 或 --agen
 {% endif %}
 用 `scripts/kit status` 查看本地配置，`--customizations` 额外对比旧模板及项目文件，需要 Copier 和模板源。安装时的记录见 `docs/agent-kit-setup.md`。状态检查不代表客户端已触发 hook 或平台已启用保护。
 
-先提交改动，确认模板可信并查阅其 CHANGELOG。以下命令默认取最新发布标签，可给两次调用都加 `--ref <同一个版本>`。
+先提交改动，确认信任模板和项目脚本。安装了全局工具时，`agent-kit status --check` 查询上游版本，`agent-kit upgrade` 只更新本机，`agent-kit update --diff` 预览当前项目，`agent-kit update` 按本机版本应用。可给两次 update 都加 `--ref <本机标签>` 避免中途换版。原模板路径失效时仍可用全局的 `agent-kit set` 和 `agent-kit status --customizations`。
+
+没装全局工具也能用项目里的命令。以下命令从原模板源取最新标签。原始来源是本地仓库时先取得新标签，可给两次调用都加 `--ref <同一个版本>`。
 
 ```sh
 scripts/kit upgrade --dry-run        # 文件清单、涉及的项目定制
@@ -184,6 +186,15 @@ scripts/doctor --strict && scripts/verify
 升级和改参数都先在临时 Git 副本执行 Copier。预览也会运行模板任务，可能联网。冲突、补丁残留、删除定制会阻止写回。先迁移定制，提交后重试。已确认可以删除的定制文件才加 `--allow-delete 相对路径`。模板换了位置可加 `--source /新位置/agent-kit`，需要包含原版本的 Git 仓库。
 
 自动合并仍需评审。核对项目命令、权限、hooks、风险规则和 smoke 的实际效果。用 {{ pr }} 提交升级。
+
+### 升级后全盘审核
+
+项目跨版本更新会留下{% if use_trellis %}一个未启动的 Trellis 对齐任务，创建不兼容时回退到 `.agent-kit/UPDATE.md`{% else %}`.agent-kit/UPDATE.md`{% endif %}。随升级一起提交。用 `scripts/kit status` 找到待办。由用户选择时间，让 agent「执行 agent-kit 升级后的工作流对齐任务，先全面审核，再按授权实施并验证」。待办不阻塞开发或 CI。连续升级沿用同一个任务，保留进度，勿移除标记和模板范围行。
+
+1. **先只读盘点。** 以本版手册、`AGENTS.md`、`scripts/kit rules` 和实际项目约束为依据，用 `gc` 沿一条核心用户路径和一次典型修改，核对需求、方案、实现、测试、审核、合并、发布与回退。逐项给出有效、缺口、不适用或未验证的依据。即使本次 diff 未涉及也要检查。
+2. **核实规范。** 对照模块职责、依赖方向、数据归属、契约、编码规范、复杂度和失败恢复，沿调用链定位具体实现与测试。列出遗漏、矛盾、重复和过时文档，先判断应修实现还是更新文档。{% if use_trellis %}检查 Trellis 的任务、角色、上下文和集成边界。长期跨模块约束归 `.trellis/spec/project/`，领域规则归对应层 spec，设计和迁移过程留在任务。{% else %}长期约束更新已有 `docs/` 或权威文档，仓库禁区归 `.agent-kit/project-rules.md`。{% endif %}已有准确说明直接引用。
+3. **核实保障。** 核对 skills 和 hooks 是否实际执行，检查测试发现范围、smoke、风险分级、独立审核、两份白名单、CI 触发和分支保护。结合 `retro` 追查复发、漏检、误报、重复检查和等待成本。区分配置、实测结果与不可见的平台设置。
+4. **实施与验收。** 先列出证据、影响和改进顺序，按项目权限处理。有效或更严格的保障原样保留，弱点先补强，反复失效时先保护行为再分阶段重构。不得为迁就模板放宽门禁。改动后运行 `scripts/doctor --strict` 和 `scripts/verify`，在隔离样例中复验正常路径、典型误改和恢复，交给 `ship` 核对变更。记录结果、未覆盖范围、后续事项与回退办法。无需改动也可说明证据后结项。
 
 ## 改命令和其他参数
 

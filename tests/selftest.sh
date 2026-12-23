@@ -879,5 +879,6 @@ expect_ok "  include 是单个字符串：adopt 完成" "$kit/adopt" "$PWD" --re
 enter_test_dir "$kit"
 echo
 expect_ok "旧版升级、分支轮换、定制保护和自检回归" "$kit/tests/maintenance.sh"
+expect_ok "本地工具、跨版本项目更新与工作流对齐待办" "$kit/tests/update.sh"
 echo "通过 ${pass}，失败 $failn"
 [ $failn -eq 0 ]

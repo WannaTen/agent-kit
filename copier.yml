@@ -65,6 +65,10 @@ _migrations:
   - command: >-
       if git diff --quiet --diff-filter=U; then python3 -I .agent-kit/ci.py --sync >/dev/null; fi
     when: "{{ _stage == 'after' }}"
+  # 放在目标模板里，旧项目用自身的升级入口也能得到待办。改参数和同版重跑不建任务。
+  - command: >-
+      if git diff --quiet --diff-filter=U; then python3 -I .agent-kit/alignment.py; fi
+    when: "{{ _stage == 'after' and _version_from != _version_to }}"
 
 project_name:
   type: str

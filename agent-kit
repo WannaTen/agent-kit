@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""管理本机 agent-kit，按已安装的稳定版本逐个更新项目。"""
+
+import argparse
+import os
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+UPSTREAM = "https://github.com/WannaTen/agent-kit.git"
+HOME = (
+    Path(os.environ.get("AGENT_KIT_HOME", "~/.local/share/agent-kit"))
+    .expanduser()
+    .absolute()
+)
+TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def git(*args, cwd=None):
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).rstrip("\n")
+
+
+def number(tag):
+    match = TAG.fullmatch(tag)
+    if not match:
+        sys.exit(f"需要稳定版本标签 vX.Y.Z，收到 {tag}")
+    return tuple(map(int, match.groups()))
+
+
+def local_version():
+    if not HOME.exists():
+        return None
+    if not (HOME / ".git").is_dir() or HOME.is_symlink():
+        sys.exit(f"{HOME} 不是独立安装目录，请用 AGENT_KIT_HOME 指定未占用的目录")
+    tag = git(
+        "config", "--local", "--default", "", "--get", "agentkit.release", cwd=HOME
+    )
+    if not TAG.fullmatch(tag) or git("rev-parse", "HEAD", cwd=HOME) != git(
+        "rev-parse", f"refs/tags/{tag}^{{commit}}", cwd=HOME
+    ):
+        sys.exit(f"{HOME} 不是已登记的 agent-kit 版本，保留现状")
+    return tag
+
+
+def releases(source):
+    output = git("ls-remote", "--tags", "--refs", "--", source, "refs/tags/v*")
+    tags = {}
+    for line in output.splitlines():
+        oid, ref = line.split()
+        tag = ref.split("/")[-1]
+        if ref == "refs/tags/" + tag and TAG.fullmatch(tag):
+            tags[tag] = oid
+    if not tags:
+        sys.exit("模板源没有 vX.Y.Z 稳定标签，请检查源和历史标签")
+    return tags
+
+
+def clean_install():
+    if git("status", "--porcelain", "--untracked-files=all", cwd=HOME):
+        sys.exit(f"本地安装目录有改动，保留现状：{HOME}")
+
+
+def install(root, tag, oid):
+    # 同时保留历史标签供 Copier 三方合并。标签移动时拒绝覆盖。
+    git(
+        "fetch",
+        "--atomic",
+        "--no-tags",
+        "origin",
+        "refs/tags/v*:refs/tags/v*",
+        cwd=root,
+    )
+    ref = "refs/tags/" + tag
+    if git("rev-parse", ref, cwd=root) != oid:
+        sys.exit("远端标签在检查后发生变化，请核对模板来源")
+    for name, mode in [
+        ("agent-kit", "100755"),
+        ("template/scripts/kit", "100755"),
+        ("copier.yml", "100"),
+    ]:
+        if not git("ls-tree", ref, "--", name, cwd=root).startswith(mode):
+            sys.exit(f"{tag} 缺少 {name}，请选择支持全局入口的版本")
+    git("switch", "-q", "--detach", ref, cwd=root)
+    git("config", "--local", "agentkit.release", tag, cwd=root)
+
+
+def upgrade(args, current, source):
+    if current:
+        clean_install()
+    available = releases(source)
+    target = args.ref if args.ref is not None else max(available, key=number)
+    if target not in available:
+        sys.exit("找不到指定的稳定版本：" + target)
+    if current and number(target) < number(current):
+        sys.exit("拒绝降级本地工具")
+    print(f"本地 agent-kit {current or '未安装'} → {target}", flush=True)
+    if args.dry_run:
+        return
+    if current:
+        install(HOME, target, available[target])
+    else:
+        HOME.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=HOME.parent) as tmp:
+            repo = Path(tmp) / "kit"
+            git("init", "-q", "-b", "main", str(repo))
+            git("remote", "add", "origin", source, cwd=repo)
+            install(repo, target, available[target])
+            repo.rename(HOME)
+    print(f"本地工具和模板已就绪 · {HOME}")
+    print("项目未修改。在目标项目中运行 agent-kit update --dry-run")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("version", help="查看本地版本")
+    up = commands.add_parser(
+        "upgrade", help="安装或升级本地工具和模板", allow_abbrev=False
+    )
+    up.add_argument("--source", help="首次安装时选用可信 HTTPS 或本地 Git 仓库")
+    up.add_argument("--ref", help="指定稳定版本，默认最新")
+    up.add_argument("--dry-run", action="store_true")
+    status = commands.add_parser(
+        "status", help="本地版本、项目状态和对齐待办", allow_abbrev=False
+    )
+    status.add_argument("--check", action="store_true", help="同时查询上游稳定版本")
+    status.add_argument("--customizations", action="store_true")
+    commands.add_parser("doctor", help="运行当前项目自检").add_argument(
+        "--strict", action="store_true"
+    )
+    for name, help_text in [
+        ("update", "按本地版本更新当前项目"),
+        ("set", "用本地模板改项目参数，不升级"),
+    ]:
+        cmd = commands.add_parser(name, help=help_text, allow_abbrev=False)
+        cmd.add_argument("--dry-run", action="store_true")
+        cmd.add_argument("--diff", action="store_true", help="预览完整差异")
+        cmd.add_argument("--allow-delete", metavar="PATH", action="append", default=[])
+        if name == "update":
+            cmd.add_argument("--ref", help="要求本地版本等于指定标签，避免预览后换版")
+        else:
+            cmd.add_argument("settings", nargs="+", metavar="键=值")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    current = local_version()
+    if args.cmd == "version":
+        print("agent-kit", current or "未安装")
+        return
+    if args.cmd == "upgrade":
+        source = git("remote", "get-url", "origin", cwd=HOME) if current else UPSTREAM
+        if args.source:
+            if current:
+                sys.exit("已安装的工具继续使用原始来源。换源请用独立 AGENT_KIT_HOME")
+            source = (
+                args.source
+                if args.source.startswith("https://")
+                else str(Path(args.source).resolve(strict=True))
+            )
+        return upgrade(args, current, source)
+    if args.cmd == "status":
+        print("本地 agent-kit", current or "未安装", flush=True)
+        result = project_command(args, current) if current else 1
+        if args.check:
+            sys.stdout.flush()
+            source = (
+                git("remote", "get-url", "origin", cwd=HOME) if current else UPSTREAM
+            )
+            print("上游稳定版", max(releases(source), key=number), flush=True)
+        return result
+    if not current:
+        sys.exit("请先运行 agent-kit upgrade 安装本地工具")
+    return project_command(args, current)
+
+
+def project_command(args, current):
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    project = Path(root.stdout.rstrip("\n"))
+    if root.returncode or not (project / ".agent-kit/copier-answers.yml").is_file():
+        if args.cmd == "status":
+            print("当前目录未接入 agent-kit")
+            return
+        sys.exit("请在已接入 agent-kit 的项目中运行")
+    if args.cmd == "doctor":
+        return subprocess.call(
+            ["scripts/doctor", *(["--strict"] if args.strict else [])], cwd=project
+        )
+    clean_install()
+    # 直接复用发布版入口，老项目不需要先运行自己的旧升级器。
+    kit = runpy.run_path(str(HOME / "template/scripts/kit"))
+    if args.cmd == "status":
+        return kit["main"](
+            ["status", *(["--customizations"] if args.customizations else [])],
+            cache=HOME,
+        )
+    installed = kit["version"](project)
+    if not TAG.fullmatch(installed):
+        sys.exit(
+            "项目使用开发版本，请从含该提交的模板仓库用 scripts/kit upgrade --source 指定升级路径"
+        )
+    if number(installed) > number(current):
+        sys.exit("项目比本地工具新，请先运行 agent-kit upgrade")
+    if not git("tag", "--list", installed, cwd=HOME):
+        sys.exit(
+            f"本地模板库缺少历史标签 {installed}，请核对来源并运行 agent-kit upgrade"
+        )
+    if args.cmd == "update":
+        if args.ref is not None and args.ref != current:
+            sys.exit(f"本地版本为 {current}，与 --ref 不同，请重新预览")
+        if installed == current:
+            print(f"项目已是本地版本 {current}，无变化。用 agent-kit status 查看待办。")
+            return
+        params = ["upgrade", "--ref", current]
+    else:
+        params = ["set", *args.settings]
+    if args.dry_run:
+        params.append("--dry-run")
+    if args.diff:
+        params.append("--diff")
+    for path in args.allow_delete:
+        params.extend(["--allow-delete", path])
+    return kit["main"](params, cache=HOME)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"{exc.cmd[0]} 执行失败，退出码 {exc.returncode}")

@@ -48,6 +48,8 @@ grep -q '涉及项目定制 AGENTS.md' "$work/preview"
 clean
 [ "$(git config core.hooksPath)" = .githooks ]
 "${upgrade[@]}"
+grep -qx 'review_mode: strict' .agent-kit/copier-answers.yml
+grep -q 'v0.4.0' .agent-kit/UPDATE.md
 grep -q '自定义事项' AGENTS.md
 grep -Fq '.agent-kit/project-rules.md' AGENTS.md
 scripts/kit rules > "$work/rules"
@@ -71,6 +73,9 @@ scripts/kit status --customizations > "$work/status"
 grep -q '.agent-kit/risk-paths' "$work/status"
 echo '  ✓ v0.4.0 换源预览、升级保留定制和命令'
 
+# 此项目显式选择自适应后才允许原生分流。
+scripts/kit set review_mode=adaptive
+save adaptive
 echo "docs/examples/" >> .agent-kit/review-exempt
 echo '用户文档' > docs/guide.md
 echo 'docs/guide.md' >> .agent-kit/ci-exempt
@@ -152,6 +157,8 @@ clean
 (cd "$work/new" && git rm -q template/.agent-kit/risk-paths.jinja && save delete)
 reject '拒绝删除项目定制' scripts/kit upgrade --ref HEAD
 clean
-scripts/kit upgrade --ref HEAD --allow-delete .agent-kit/risk-paths --dry-run
+# 允许删除定制后仍然要过副本自检，不能把缺少核心风险文件的升级当成成功。
+reject '升级副本自检失败' scripts/kit upgrade --ref HEAD --allow-delete .agent-kit/risk-paths --dry-run
+reject '升级副本自检失败' scripts/kit upgrade --ref HEAD --allow-delete .agent-kit/risk-paths
 clean
 echo '  ✓ 冲突和删除定制均在写回前拦截'

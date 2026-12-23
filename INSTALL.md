@@ -12,8 +12,15 @@
 |---|---|---|
 | A. 新项目 | 目录不存在、是空的，或者只有 `.git`、README 这类还没有代码的文件 | `copier copy`（第 3 节） |
 | B. 已有项目 | 是 git 仓库，里面已经有代码或配置 | `$KIT/adopt`（第 4 节） |
-| C. 已经装过 | 有 `.agent-kit/copier-answers.yml` | 不要再装。改参数用 `scripts/kit set`，升级先读 README 的「参数和升级」。旧项目首次升级用新版模板的入口，旧脚本可能忽略尾部的 --dry-run |
+| C. 已经装过 | 有 `.agent-kit/copier-answers.yml` | 不要再装。改参数用 `scripts/kit set`，升级按下方「更新已有项目」。旧脚本可能忽略尾部的 --dry-run |
 | D. 有代码但不是 git 仓库 | 有代码，没有 `.git` | 停下来问人：要不要先 `git init` 并把现有代码提交一次 |
+
+### 更新已有项目
+
+1. 先读 [README 的升级说明](README.md#参数和升级)和 [CHANGELOG](CHANGELOG.md)。核对项目版本、工作区和模板来源。本地工具可选，未安装时按 README 安装，或直接使用新版模板入口。不要在 v0.4.0 项目里调用旧脚本预览。
+2. 有全局命令时，`agent-kit status --check` 查询上游，`agent-kit upgrade` 更新本机工具。用户只要求升级本机时到此为止。更新项目先用 `agent-kit update --diff --ref <本机版本>` 核对项目定制、审核和 CI 策略，再用相同标签执行 `agent-kit update --ref <本机版本>`。
+3. 核对 `git status --short`、`git diff` 和新增文件，按项目要求运行 `scripts/doctor --strict`、`scripts/verify`。报告版本、验证结果和 `agent-kit status` 列出的工作流对齐待办。不要自动启动待办或切换当前任务。
+4. 用户发起对齐时，直接使用已有任务，按当前项目手册「升级后全盘审核」执行。先给出依据、缺口和优先级，再按授权落地。保留更适合项目的规则，验收后交接未完成事项并归档或清理待办。
 
 ## 2. 安装参数一次问完
 

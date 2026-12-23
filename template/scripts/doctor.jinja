@@ -98,6 +98,7 @@ for name in ship kit-review verify retro gc{% if not use_trellis %} task-start d
   [ -f ".agents/skills/$name/SKILL.md" ] || fail "缺少 $name skill"
 done
 [ -s .agent-kit/copier-answers.yml ] || fail "缺少 Copier 答案"
+[ -s .agent-kit/alignment.py ] || fail "缺少升级待办脚本 .agent-kit/alignment.py"
 python3 - <<'PYPOLICY' || fail "分支配置丢失或与模板参数不符，请核对 .agent-kit/branches.json"
 import json
 from pathlib import Path

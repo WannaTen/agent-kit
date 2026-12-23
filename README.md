@@ -44,6 +44,22 @@ AI 负责快速实现。启用 [Trellis](https://github.com/mindfold-ai/Trellis)
 
 用 [Copier](https://copier.readthedocs.io/) 生成，模板改进后可以同步到已有项目。默认只装 agent-kit，轻量模式无需 Node。组合 Trellis（固定 0.6.17）时可用 PRD、设计、实现和检查子 agent、工作日志及跨会话接续。新项目生成时加 `-d use_trellis=true` 打开。已有项目如果已经装了 Trellis，`adopt` 自动用组合模式，不重新安装。
 
+### 安装可选的全局命令
+
+需要 Git、Python 3，更新项目还需要 Copier。首次安装在本工具库目录中执行。已有项目不必重新接入，日常开发和 CI 仍只依赖项目自己的入口。
+
+```sh
+uv tool install copier        # 已装可略过
+./agent-kit upgrade           # 从官方 Git 仓库安装最新稳定版
+mkdir -p "$HOME/.local/bin"
+ln -s "$HOME/.local/share/agent-kit/agent-kit" "$HOME/.local/bin/agent-kit"
+agent-kit version            # 请确保 ~/.local/bin 已在 PATH
+```
+
+全局命令和模板共用一份独立 Git 仓库，默认放在 `~/.local/share/agent-kit`。只选 `vX.Y.Z` 稳定标签，保留历史标签以供三方合并。安装到其他位置时先设置并保留 `AGENT_KIT_HOME`，相应调整链接。已有同名命令时先核对来源。不要把开发仓库设为安装目录。
+
+首次安装也可用 `./agent-kit upgrade --source /可信的模板仓库` 指定含新旧标签的本地 Git 仓库，或指定可信 HTTPS 地址。后续从同一来源升级。用离线包作来源时需保留该目录，补齐新标签后全局命令才能发现新版。不同来源用不同的安装目录。详见[参数和升级](#参数和升级)。
+
 ### 让 agent 来装
 
 对 agent 说一句就行，新项目、已有项目都适用：
@@ -183,7 +199,38 @@ scripts/risk                         # 对照任务目标，也可显式指定 -
 
 ### 参数和升级
 
-先提交手上的改动，阅读 [版本变化](CHANGELOG.md)，确认信任模板来源。
+先提交手上的改动，阅读 [版本变化](CHANGELOG.md)，确认信任模板来源和项目脚本。
+
+#### 用全局命令更新
+
+```sh
+agent-kit status --check             # 本地版本、上游稳定版、当前项目版本和对齐待办
+agent-kit upgrade --dry-run          # 预览本机升级
+agent-kit upgrade                    # 更新本机 CLI 和模板，不修改任何接入项目
+# 在需要更新的项目中
+agent-kit update --dry-run --diff    # 预览项目文件、定制和对齐任务
+agent-kit update                     # 更新到本机版本
+git status --short
+git diff
+agent-kit doctor --strict && scripts/verify
+```
+
+- `agent-kit status` 默认只看本地，`--check` 才查上游。安装目录有改动时升级会停止，工具不会自行清理或覆盖。
+- 指定本地版本可用 `agent-kit upgrade --ref v0.6.0`。给两次 `update` 加相同的 `--ref v0.6.0`，本机已换版时会拒绝应用。全局命令拒绝降级。使用开发提交的项目请从包含原提交的模板仓库走下方项目入口。
+- 全局入口用本机模板重建项目原版和目标版，不把个人安装路径写入团队的 Copier 答案。原路径失效时仍可用 `agent-kit set 键=值` 改参数，或用 `agent-kit status --customizations` 核对定制。缺少旧标签时先补齐可信来源并重新 `agent-kit upgrade`。
+- 从 `v0.4.0` 升级可直接用全局命令。旧版没有审核策略选项时保留 `strict`。已有明确配置的项目沿用原值。新项目仍默认 `adaptive`。
+
+#### 升级后由用户发起工作流对齐
+
+每次项目版本变化，在同一份补丁中留下一个待办。轻量模式用 `.agent-kit/UPDATE.md`。组合模式调用 Trellis 创建未启动的任务，说明在 `.trellis/tasks/*-align-agent-kit*/prd.md`。创建过程不读取项目的任务钩子，不切换当前任务。Trellis 命令不可用时会提示并回退到轻量待办。随升级一起提交。新装、只更新本机、改参数或同版重跑都不会新建任务。
+
+连续升级沿用未完成的任务，只更新范围终点，保留原始起点、笔记和进度。用 `agent-kit status` 或 `scripts/kit status` 查看位置。待办不触发 agent，也不阻止开发和 CI。准备好时告诉项目 agent：
+
+> 请执行 agent-kit 升级后的工作流对齐任务，按当前版本的完整要求审核项目工作流和文档，先给出证据与改进计划，再按授权落实并验证。
+
+审核步骤在生成项目的 `docs/agent-kit.md`「升级后全盘审核」。只读阶段复用 `gc`，结合 `retro` 核实反复失效的保障，交付时用 `ship` 核对实现和文档。长期规范更新到已有权威位置，Trellis 项目按层维护 spec。验收或交接遗留项后归档 Trellis 任务，轻量模式删除待办并随代码提交。没有待办只说明未发现未结任务。
+
+#### 使用项目内入口
 
 ```sh
 scripts/kit show                          # 看当前的答案
@@ -192,19 +239,19 @@ scripts/kit upgrade --dry-run --diff      # 看完整差异，省略 --diff 只�
 scripts/kit upgrade                       # 升级到模板最新发布的版本（最新 git 标签），--ref 指定版本
 ```
 
-升级和改参数都会在临时 Git 副本执行 Copier，比较旧模板和项目文件，列出新增、修改、删除以及涉及定制的文件。正式执行只应用当次检查过的补丁。两次调用间版本可能变化，建议预览和升级指定同一个已发布标签。预览也会运行受信任模板的任务，可能访问网络或缓存。只复制已提交的文件，不复制忽略文件、本地依赖和凭据。
+`scripts/kit upgrade` 保留原有含义，按记录的模板源更新当前项目。本地模板仓库须先取得新标签。全局和项目入口都在临时 Git 副本执行 Copier，比较旧模板和项目文件，列出新增、修改、删除以及涉及定制的文件。新版入口在跨版本写回前运行副本自检，正式执行只应用当次检查过的补丁。两次调用间版本可能变化，建议预览和升级指定同一个已发布标签。预览也会运行受信任模板的任务，可能访问网络或缓存。只复制已提交的文件，不复制忽略文件、本地依赖和凭据。
 
 发现冲突、补丁残留或删除定制时停止。看完整差异，将项目规则迁到 `.agent-kit/risk-paths.local` 等项目自有文件，提交后重试。确认删除某个定制文件才加 `--allow-delete 相对路径`。自动合并仍可能改变语义，核对差异后跑 `scripts/doctor --strict` 和 `scripts/verify`，用项目固有的反例复验关键行为。
 
 #### 从 v0.4.0 首次升级
 
-**不要给旧版项目的 `scripts/kit upgrade --ref …` 追加 `--dry-run`。旧脚本会忽略尾部参数并直接写入。** 在项目根目录调用新版模板里的入口。下例假设 `KIT` 是包含旧标签和新提交的干净 Git 仓库，`HEAD` 已包含新版。正式发布后可换成具体标签。
+**不要给旧版项目的 `scripts/kit upgrade --ref …` 追加 `--dry-run`。旧脚本会忽略尾部参数并直接写入。** 优先用全局命令。未安装时，在项目根目录调用新版模板里的入口。下例假设 `KIT` 是包含新旧标签的干净 Git 仓库。
 
 ```sh
 KIT=/新版解压位置/agent-kit
-"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref HEAD --dry-run --diff
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.0 --dry-run --diff
 # 确认后再执行
-"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref HEAD
+"$KIT/template/scripts/kit" upgrade --source "$KIT" --ref v0.6.0
 scripts/kit status
 git status --short
 git diff
