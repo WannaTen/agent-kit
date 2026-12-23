@@ -1,4 +1,5 @@
 """Discover review skills, plan a delivery, or check a PR/MR description from stdin."""
+
 import argparse
 import json
 import os
@@ -25,8 +26,12 @@ def discover(project):
                     except (OSError, UnicodeError, RuntimeError):
                         print(f"无法读取 {path}", file=sys.stderr)
                         continue
-                    if re.search(r"(^|[-_])review($|[-_])", path.parent.name, re.I) or re.search(
-                        r"code[ -]review|review of a .*code change|代码审[核查]|代码评审", header, re.I
+                    if re.search(
+                        r"(^|[-_])review($|[-_])", path.parent.name, re.IGNORECASE
+                    ) or re.search(
+                        r"code[ -]review|review of a .*code change|代码审[核查]|代码评审",
+                        header,
+                        re.IGNORECASE,
                     ):
                         print(path)
 
@@ -37,9 +42,14 @@ def exemptions(text):
         path = raw.strip()
         if not path or path.startswith("#"):
             continue
-        parts = path[:-1] if path.endswith("/") else path
-        if (any(part in {"", ".", ".."} for part in parts.split("/"))
-                or any(c in path for c in "*?[]\\") or any(ord(c) < 32 for c in path)):
+        parts = path.split("/")
+        if path.endswith("/"):
+            parts.pop()
+        if (
+            any(part in {"", ".", ".."} for part in parts)
+            or any(c in path for c in "*?[]\\")
+            or any(ord(c) < 32 for c in path)
+        ):
             sys.exit(f"review-exempt 第 {n} 行不是有效的仓库相对路径")
         entries.add(path)
     return entries
@@ -51,7 +61,11 @@ def git(*args):
 
 def delivery(base, head):
     """只取目标提交中的策略、风险脚本和规则。按整个待交付差异判定。"""
-    base = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+    base = (
+        git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+        .decode()
+        .strip()
+    )
     start = git("merge-base", base, head).decode().strip()
     files = git("diff", "--no-renames", "--name-only", "-z", start, head, "--")
     paths = [os.fsdecode(p) for p in files.split(b"\0") if p]
@@ -73,8 +87,10 @@ def delivery(base, head):
         risk = Path(tmp) / "risk"
         risk.write_bytes(git("show", f"{base}:scripts/risk"))
         env = os.environ.copy()
-        for key, name in (("AGENT_KIT_RISK_RULES", "risk-paths"),
-                          ("AGENT_KIT_LOCAL_RULES", "risk-paths.local")):
+        for key, name in (
+            ("AGENT_KIT_RISK_RULES", "risk-paths"),
+            ("AGENT_KIT_LOCAL_RULES", "risk-paths.local"),
+        ):
             path = Path(tmp) / name
             path.write_bytes(git("show", f"{base}:.agent-kit/{name}"))
             env[key] = str(path)
@@ -84,9 +100,20 @@ def delivery(base, head):
     if level not in ("0", "1", "2"):
         sys.exit("无法确定交付风险")
     # 审核机制自身的修改不能依靠项目路径规则降低要求。
-    critical = any(p.startswith((".agent-kit/", ".github/", ".gitlab/", ".githooks/",
-                                 ".agents/skills/", ".claude/skills/"))
-                   or p in {"scripts/review.py", "scripts/risk", ".gitlab-ci.yml"} for p in paths)
+    critical = any(
+        p.startswith(
+            (
+                ".agent-kit/",
+                ".github/",
+                ".gitlab/",
+                ".githooks/",
+                ".agents/skills/",
+                ".claude/skills/",
+            )
+        )
+        or p in {"scripts/review.py", "scripts/risk", ".gitlab-ci.yml"}
+        for p in paths
+    )
     high = level == "2" or critical
     directories = tuple(entry for entry in entries if entry.endswith("/"))
     exempt = not high and all(p in entries or p.startswith(directories) for p in paths)
@@ -100,22 +127,36 @@ def delivery(base, head):
         review = "建议"
     else:
         review = "可选"
-    print(f"交付策略 {mode}，共 {len(paths)} 个路径，独立审核：{review}，PR/MR：{request}")
+    print(
+        f"交付策略 {mode}，共 {len(paths)} 个路径，独立审核：{review}，PR/MR：{request}"
+    )
     return required
 
 
 def check(body, head, target):
     body = body.replace("\r\n", "\n")
-    sections = re.split(r"^## 独立代码审核[ \t]*$", body, flags=re.M)
+    sections = re.split(r"^## 独立代码审核[ \t]*$", body, flags=re.MULTILINE)
     if len(sections) != 2:
         sys.exit("需要一份独立代码审核报告")
-    report = re.split(r"^## ", sections[1], maxsplit=1, flags=re.M)[0]
+    report = re.split(r"^## ", sections[1], maxsplit=1, flags=re.MULTILINE)[0]
     fields = {}
     for key in (
-        "提交", "目标", "审核者", "技能", "检查范围", "发现与处置", "剩余风险", "阻塞数", "结论"
+        "提交",
+        "目标",
+        "审核者",
+        "技能",
+        "检查范围",
+        "发现与处置",
+        "剩余风险",
+        "阻塞数",
+        "结论",
     ):
-        values = re.findall(r"^- " + key + r"：([^\n]*)$", report, re.M)
-        if len(values) != 1 or not values[0].strip() or values[0].strip().startswith("<"):
+        values = re.findall(r"^- " + key + r"：([^\n]*)$", report, re.MULTILINE)
+        if (
+            len(values) != 1
+            or not values[0].strip()
+            or values[0].strip().startswith("<")
+        ):
             sys.exit(f"审核字段缺失、重复或未填写：{key}")
         fields[key] = values[0].strip()
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) or fields["提交"] != head:
@@ -132,7 +173,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--scan", type=Path, metavar="PROJECT")
     mode.add_argument("--lint-exempt", type=Path)
-    mode.add_argument("--plan", metavar="BASE", help="按目标版本判断当前 HEAD 的交付要求")
+    mode.add_argument(
+        "--plan", metavar="BASE", help="按目标版本判断当前 HEAD 的交付要求"
+    )
     mode.add_argument("--check", metavar="HEAD")
     parser.add_argument("--base", help="CI 按此基线决定是否必须提供报告")
     parser.add_argument("--target", help="目标分支名")
@@ -151,7 +194,10 @@ if __name__ == "__main__":
         if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.check):
             parser.error("需要完整源提交 SHA")
         body = sys.stdin.read()
-        if args.base and not delivery(args.base, args.check):
-            if not re.search(r"^## 独立代码审核[ \t]*\r?$", body, re.M):
-                sys.exit(0)
+        if (
+            args.base
+            and not delivery(args.base, args.check)
+            and not re.search(r"^## 独立代码审核[ \t]*\r?$", body, re.MULTILINE)
+        ):
+            sys.exit(0)
         check(body, args.check, args.target)
